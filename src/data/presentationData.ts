@@ -33,10 +33,10 @@ export const PRESENTATION_META = {
  */
 export const GROUP_MEMBERS: GroupMember[] = [
   { nim: '2511120011', nama: 'Bayu Prastiya' },
-  { nim: '[NIM Anggota 2]', nama: '[Nama Anggota 2]' },
-  { nim: '[NIM Anggota 3]', nama: '[Nama Anggota 3]' },
-  { nim: '[NIM Anggota 4]', nama: '[Nama Anggota 4]' },
-  { nim: '[NIM Anggota 5]', nama: '[Nama Anggota 5]' },
+  { nim: '2511120013', nama: 'Dikut Affan Aryansyah' },
+  { nim: '2511120035', nama: 'Muhammad Jayyid Jidan' },
+  { nim: '2511120046', nama: 'Rayhan Marva Shan' },
+  { nim: '2511120049', nama: 'Sabrina Mecca' },
 ];
 
 export const SPREAD_DIRECTORY: SpreadMeta[] = [
