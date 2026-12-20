@@ -1,6 +1,7 @@
 import type { VoiceCommandLanguage } from './leoVoiceProfile';
 
 export type PresentationIntentType =
+  | 'wake_ack'
   | 'open_book'
   | 'next'
   | 'prev'
@@ -25,14 +26,18 @@ export interface ParsedPresentationIntent {
   flapAction?: 'open' | 'close' | 'toggle';
 }
 
-export const MAX_VOICE_STT_ALTERNATIVES = 4;
+export const MAX_VOICE_STT_ALTERNATIVES = 5;
 
-// Ported & refined from ReFourX intentParser.ts fuzzy Indonesian wake-word patterns
-const WAKE_FILLER_PREFIX = '(?:(?:eh|uh|nah|bang|bro|tolong|coba|yo|silakan)\\s+){0,2}';
-const WAKE_GREETING_WORD = '(?:halo|hallo|helo|hello|hey|hei|hai|hi|ok|oke|okay|elo|alo|bang|bro|yo)';
-const WAKE_PHONETIC_LEO = '(?:leo|lio|lewo|leyo|liyo|liu|lelo|leow|cleo|rio|neo|theo|deo)';
+// Broad Indonesian STT phonetic variants for "Leo" (Chrome id-ID often hears lio/rio/neo/lia/geo/tio/lionex)
+const WAKE_FILLER_PREFIX = '(?:(?:eh|uh|nah|bang|bro|mas|tolong|coba|yo|silakan|woy|hei|hai)\\s+){0,2}';
+const WAKE_GREETING_WORD = '(?:halo|hallo|helo|hello|hey|hei|hai|hi|ok|oke|okay|elo|alo|bang|bro|mas|yo)';
+const WAKE_PHONETIC_LEO =
+  '(?:leo|lio|lewo|leyo|liyo|liu|lelo|leow|cleo|rio|riyo|neo|theo|deo|geo|reo|tio|nio|lia|leok|leoh)';
 const WAKE_MERGED_GLITCH =
   '(?:haloleo|haileo|heyleo|heylo|hileo|okleo|okeleo|helloleo|heloleo|halolio|hellolio|heylio|haloneo|halorio)';
+
+// Merged "leo next" -> "lionex" / "leonex" / "leonek"
+const MERGED_LEO_NEXT_RE = /\b(?:lionex|leonex|leonek|leoneks|lioneks|lioneck)\b/i;
 
 const WAKE_PREFIX_RE = new RegExp(
   `^\\s*${WAKE_FILLER_PREFIX}(?:${WAKE_GREETING_WORD}\\s*[,:]?\\s*${WAKE_PHONETIC_LEO}\\b|${WAKE_MERGED_GLITCH}\\b|${WAKE_PHONETIC_LEO}\\b[,:]?)\\s*`,
@@ -44,7 +49,12 @@ const WAKE_ANYWHERE_RE = new RegExp(
   'i'
 );
 
-const STANDALONE_GREET_WAKE_RE = new RegExp(
+const STANDALONE_LEO_ONLY_RE = new RegExp(
+  `^\\s*${WAKE_FILLER_PREFIX}${WAKE_PHONETIC_LEO}\\s*[!.,?]*$`,
+  'i'
+);
+
+const STANDALONE_GREET_LEO_RE = new RegExp(
   `^\\s*${WAKE_FILLER_PREFIX}(?:${WAKE_GREETING_WORD}\\s*[,:]?\\s*${WAKE_PHONETIC_LEO}|${WAKE_MERGED_GLITCH})\\s*[!.,?]*$`,
   'i'
 );
@@ -54,6 +64,7 @@ const NUMBER_WORD_MAP: Record<string, number> = {
   cover: 0,
   sampul: 0,
   awal: 0,
+  depan: 0,
   satu: 1,
   pertama: 1,
   one: 1,
@@ -92,17 +103,54 @@ function parseSpreadNumberFromText(text: string): number | null {
   return null;
 }
 
-export function extractCommandAfterWake(raw: string): { hadWakeWord: boolean; cleaned: string; isStandaloneGreeting: boolean } {
+export function extractCommandAfterWake(raw: string): {
+  hadWakeWord: boolean;
+  cleaned: string;
+  isStandaloneLeoOnly: boolean;
+  isStandaloneGreeting: boolean;
+} {
   const trimmed = (raw || '').trim();
-  if (!trimmed) return { hadWakeWord: false, cleaned: '', isStandaloneGreeting: false };
+  if (!trimmed) {
+    return { hadWakeWord: false, cleaned: '', isStandaloneLeoOnly: false, isStandaloneGreeting: false };
+  }
 
-  if (STANDALONE_GREET_WAKE_RE.test(trimmed)) {
-    return { hadWakeWord: true, cleaned: '', isStandaloneGreeting: true };
+  if (MERGED_LEO_NEXT_RE.test(trimmed)) {
+    return {
+      hadWakeWord: true,
+      cleaned: 'next',
+      isStandaloneLeoOnly: false,
+      isStandaloneGreeting: false,
+    };
+  }
+
+  // "Leo" alone -> quick wake acknowledgement + open active listening window!
+  if (STANDALONE_LEO_ONLY_RE.test(trimmed)) {
+    return {
+      hadWakeWord: true,
+      cleaned: '',
+      isStandaloneLeoOnly: true,
+      isStandaloneGreeting: false,
+    };
+  }
+
+  // "Halo Leo" / "Hai Leo" -> greeting or wake!
+  if (STANDALONE_GREET_LEO_RE.test(trimmed)) {
+    return {
+      hadWakeWord: true,
+      cleaned: '',
+      isStandaloneLeoOnly: false,
+      isStandaloneGreeting: true,
+    };
   }
 
   if (WAKE_PREFIX_RE.test(trimmed)) {
     const cleaned = trimmed.replace(WAKE_PREFIX_RE, '').trim();
-    return { hadWakeWord: true, cleaned, isStandaloneGreeting: false };
+    return {
+      hadWakeWord: true,
+      cleaned,
+      isStandaloneLeoOnly: cleaned.length === 0,
+      isStandaloneGreeting: false,
+    };
   }
 
   const anyMatch = trimmed.match(WAKE_ANYWHERE_RE);
@@ -110,10 +158,20 @@ export function extractCommandAfterWake(raw: string): { hadWakeWord: boolean; cl
     const after = trimmed.slice(anyMatch.index + anyMatch[0].length).replace(/^[,:\s]+/, '').trim();
     const before = trimmed.slice(0, anyMatch.index).trim();
     const combined = after || before;
-    return { hadWakeWord: true, cleaned: combined, isStandaloneGreeting: !combined };
+    return {
+      hadWakeWord: true,
+      cleaned: combined,
+      isStandaloneLeoOnly: !combined,
+      isStandaloneGreeting: false,
+    };
   }
 
-  return { hadWakeWord: false, cleaned: trimmed, isStandaloneGreeting: false };
+  return {
+    hadWakeWord: false,
+    cleaned: trimmed,
+    isStandaloneLeoOnly: false,
+    isStandaloneGreeting: false,
+  };
 }
 
 export function parsePresentationIntent(
@@ -122,7 +180,8 @@ export function parsePresentationIntent(
 ): ParsedPresentationIntent {
   const raw = (rawTranscript || '').trim();
   const language: VoiceCommandLanguage = 'id-ID';
-  const { hadWakeWord, cleaned, isStandaloneGreeting } = extractCommandAfterWake(raw);
+  const { hadWakeWord, cleaned, isStandaloneLeoOnly, isStandaloneGreeting } =
+    extractCommandAfterWake(raw);
 
   if (requireWakeWord && !hadWakeWord) {
     return {
@@ -134,12 +193,24 @@ export function parsePresentationIntent(
     };
   }
 
+  // Calling "Leo!" by itself -> Leo immediately responds ("Ya, siap!") and listens for command!
+  if (isStandaloneLeoOnly) {
+    return {
+      type: 'wake_ack',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: 'leo',
+      hadWakeWord: true,
+      targetLabel: 'Ya, Leo dengar!',
+    };
+  }
+
   const cmd = cleaned.toLowerCase().replace(/[?!.,]+$/g, '').trim();
 
-  // 1. Greeting / Audience intro
+  // 1. Audience greeting / intro ("halo leo", "leo sapa audiens", "leo kenalan")
   if (
     isStandaloneGreeting ||
-    /\b(kenalan|perkenalan|perkenalkan|sapa|sapaan|audiens|audience|dosen|halo|hallo|hai|hey|hello|intro|siapa kamu|siapa lo)\b/i.test(
+    /\b(kenalan|perkenalan|perkenalkan|sapa|sapaan|audiens|audience|dosen|halo|hallo|hai|hey|hello|intro|siapa kamu|siapa lo|tes suara)\b/i.test(
       cmd
     )
   ) {
@@ -153,7 +224,7 @@ export function parsePresentationIntent(
     };
   }
 
-  // 2. Focus Left / Right (check BEFORE general zoom/maximize or halaman!)
+  // 2. Focus Left / Right
   if (/\b(fokus|zoom|lihat|perbesar|buka)?\s*(halaman\s+)?kiri\b/i.test(cmd) || /\bfocus\s+left\b/i.test(cmd)) {
     return {
       type: 'focus_left',
@@ -177,7 +248,7 @@ export function parsePresentationIntent(
   }
 
   // 3. Normal / Minimize view
-  if (/\b(normal|perkecil|kecilkan|minimize|keluar zoom|keluar fokus|reset tampilan|tampilan normal|default)\b/i.test(cmd)) {
+  if (/\b(normal|perkecil|kecilkan|minimize|keluar zoom|keluar fokus|reset tampilan|tampilan normal|default|kembali normal)\b/i.test(cmd)) {
     return {
       type: 'normal_view',
       language,
@@ -201,7 +272,7 @@ export function parsePresentationIntent(
   }
 
   // 5. Interactive Fold-Out Flap control
-  if (/\b(flap|kartu lipat|lipatan|the wall|kartu rahasia)\b/i.test(cmd)) {
+  if (/\b(flap|kartu lipat|lipatan|the wall|kartu rahasia|ringkasan|sinyal)\b/i.test(cmd)) {
     const isClose = /\b(tutup|lipat|close)\b/i.test(cmd);
     const isOpen = /\b(buka|open|lihat)\b/i.test(cmd);
     return {
@@ -253,7 +324,7 @@ export function parsePresentationIntent(
     };
   }
 
-  if (/\b(bab\s*(2|dua)|menolak|resistensi|perlawanan)\b/i.test(cmd)) {
+  if (/\b(bab\s*(2|dua)|menolak|resistensi|perlawanan|penolakan)\b/i.test(cmd)) {
     return {
       type: 'goto_spread',
       language,
@@ -266,7 +337,7 @@ export function parsePresentationIntent(
   }
 
   if (/\b(bab\s*(3|tiga)|stres|stress|mengatasi resistensi)\b/i.test(cmd)) {
-    const isStrategiStres = /\b(individu|organisasional|pendekatan|4 kartu|empat kartu)\b/i.test(cmd);
+    const isStrategiStres = /\b(individu|organisasional|pendekatan|strategi|perusahaan)\b/i.test(cmd);
     return {
       type: 'goto_spread',
       language,
@@ -278,7 +349,7 @@ export function parsePresentationIntent(
     };
   }
 
-  if (/\b(kesimpulan|pembelajar|peluang|ringkasan|rangkuman)\b/i.test(cmd)) {
+  if (/\b(kesimpulan|pembelajar|peluang|inti pembahasan|rangkuman)\b/i.test(cmd)) {
     return {
       type: 'goto_spread',
       language,
@@ -331,7 +402,7 @@ export function parsePresentationIntent(
   }
 
   // 8. Open Book / Start
-  if (/\b(buka|mulai|start|open|gas|ayo mulai)\b/i.test(cmd)) {
+  if (/\b(buka|mulai|start|open|gas|ayo mulai|bukain)\b/i.test(cmd)) {
     return {
       type: 'open_book',
       language,
@@ -339,12 +410,12 @@ export function parsePresentationIntent(
       cleanedCommand: cmd,
       hadWakeWord,
       targetSpread: 1,
-      targetLabel: 'Buka Paspor',
+      targetLabel: 'Buka Presentasi',
     };
   }
 
-  // 9. Next / Forward
-  if (/\b(next|lanjut|lanjutkan|selanjutnya|berikutnya|maju|terus|geser|slide berikutnya|halaman berikutnya|ganti)\b/i.test(cmd)) {
+  // 9. Next / Forward (including Indonesian phonetic glitches: nek, neks, nex)
+  if (/\b(next|nex|nek|neks|lanjut|lanjutkan|selanjutnya|berikutnya|maju|terus|geser|slide berikutnya|halaman berikutnya|ganti)\b/i.test(cmd)) {
     return {
       type: 'next',
       language,
@@ -356,7 +427,7 @@ export function parsePresentationIntent(
   }
 
   // 10. Prev / Back
-  if (/\b(prev|previous|balik|kembali|sebelumnya|mundur|back|sebelum|ulang)\b/i.test(cmd)) {
+  if (/\b(prev|previous|pref|balik|kembali|sebelumnya|mundur|back|bek|sebelum|ulang)\b/i.test(cmd)) {
     return {
       type: 'prev',
       language,

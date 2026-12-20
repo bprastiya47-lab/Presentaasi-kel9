@@ -1,8 +1,10 @@
 /**
- * Leo Presentation Voice Engine (Ported & streamlined from ReFourX voiceEngine.ts + voiceFeedback.ts)
- * - 100% pure browser Web SpeechRecognition (id-ID) + Web SpeechSynthesis
- * - Zero music/Capacitor dependencies
- * - Built-in Echo Guard + 1400ms post-TTS cooldown so classroom speakers never self-trigger Leo
+ * Leo Presentation Voice Engine (Fixed & Hardened for Live Chrome/Edge Web Speech API)
+ * - Supports BOTH one-breath ("Leo next", "Leo buka") AND two-step ("Leo" -> "Ya, siap!" -> "lanjut")!
+ * - Opens a 10-second Active Listening window immediately when mic turns ON or when "Leo" is called.
+ * - Echo Guard + 1400ms post-TTS cooldown prevents speaker feedback loops.
+ * - Fixes Chrome Windows SpeechSynthesis silent-utterance bug (resume + GC retention).
+ * - Surfaces real mic/network errors clearly instead of failing silently.
  */
 
 import {
@@ -22,9 +24,12 @@ import {
 export type LeoStatus = 'off' | 'standby' | 'listening' | 'speaking' | 'error';
 
 export const LEO_ECHO_COOLDOWN_MS = 1400;
+export const LEO_ACTIVE_WINDOW_MS = 10000;
 
 export const LEO_GREETING_SCRIPT =
-  'Halo semuanya! Saya Leo, asisten suara lokal dari proyek ReFourX. Hari ini saya yang bakal bantu membalik halaman presentasi kelompok ini. Cukup bilang Leo next kapan saja!';
+  'Halo semuanya! Saya Leo, asisten suara lokal dari proyek ReFourX. Hari ini saya bantu membalik halaman presentasi kelompok sembilan. Bilang saja Leo lanjut kapan pun dibutuhkan!';
+
+export const LEO_WAKE_ACK_SCRIPT = 'Ya, siap! Mau ke mana?';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -62,6 +67,9 @@ interface SpeechRecognitionLike {
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
+// Prevent Chromium GC from dropping active SpeechSynthesisUtterance before onend fires
+let activeUtteranceRef: SpeechSynthesisUtterance | null = null;
+
 function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   if (typeof window === 'undefined') return null;
   const w = window as unknown as {
@@ -76,6 +84,7 @@ export function isSpeechRecognitionSupported(): boolean {
 }
 
 export function stopLeoSpeech(): void {
+  activeUtteranceRef = null;
   if (typeof window === 'undefined' || !window.speechSynthesis) return;
   try {
     window.speechSynthesis.cancel();
@@ -105,24 +114,33 @@ export function speakLeoNatural(
     const done = () => {
       if (settled) return;
       settled = true;
+      activeUtteranceRef = null;
       hooks?.onEnd?.();
       resolve();
     };
 
     try {
-      window.speechSynthesis.cancel();
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      try {
+        synth.resume();
+      } catch {
+        // Ignore
+      }
+
       const utterance = new SpeechSynthesisUtterance(spokenText);
+      activeUtteranceRef = utterance;
       utterance.lang = lang;
       utterance.rate = 1.06;
       utterance.volume = 1.0;
 
       const gender = loadLeoVoiceGender();
-      const voices = window.speechSynthesis.getVoices() || [];
+      const voices = synth.getVoices() || [];
       const { voice, matchedGender } = selectPreferredLeoVoice(voices, lang, gender);
       if (voice) utterance.voice = voice;
       utterance.pitch = resolveLeoVoicePitch(gender, matchedGender, 1.01);
 
-      const maxMs = Math.min(18000, Math.max(2600, spokenText.length * 95));
+      const maxMs = Math.min(18000, Math.max(2800, spokenText.length * 100));
       const guard = window.setTimeout(done, maxMs);
 
       utterance.onstart = () => {
@@ -138,7 +156,17 @@ export function speakLeoNatural(
       };
 
       hooks?.onStart?.();
-      window.speechSynthesis.speak(utterance);
+      // Small 45ms defer after cancel() avoids Chrome Windows silently dropping the new utterance
+      window.setTimeout(() => {
+        if (settled) return;
+        try {
+          synth.resume();
+          synth.speak(utterance);
+        } catch {
+          window.clearTimeout(guard);
+          done();
+        }
+      }, 45);
     } catch {
       done();
     }
@@ -156,7 +184,8 @@ export interface LeoPresentationController {
   startListening: () => void;
   stopListening: () => void;
   toggleListening: () => boolean;
-  speakWithEchoGuard: (text: string) => Promise<void>;
+  openActiveWindow: (durationMs?: number) => void;
+  speakWithEchoGuard: (text: string, reopenActiveAfter?: boolean) => Promise<void>;
   submitTextCommand: (text: string) => void;
   isEnabled: () => boolean;
   dispose: () => void;
@@ -170,20 +199,47 @@ export function createLeoPresentationController(
   let disposed = false;
   let isSpeaking = false;
   let echoBlockedUntilMs = 0;
+  let activeWindowUntilMs = 0;
   let lastDispatchedKey = '';
   let lastDispatchedAtMs = 0;
   let restartTimer: number | null = null;
   let settleTimer: number | null = null;
+  let activeWindowTimer: number | null = null;
   let consecutiveErrors = 0;
 
-  // Prime browser voices early
+  // Prime browser voices early & listen for async voice list load
   if (typeof window !== 'undefined' && window.speechSynthesis) {
     try {
       window.speechSynthesis.getVoices();
+      window.speechSynthesis.onvoiceschanged = () => {
+        try {
+          window.speechSynthesis.getVoices();
+        } catch {
+          // Ignore
+        }
+      };
     } catch {
       // Ignore
     }
   }
+
+  const isActiveWindowOpen = () => Date.now() < activeWindowUntilMs;
+
+  const setActiveWindow = (durationMs = LEO_ACTIVE_WINDOW_MS) => {
+    activeWindowUntilMs = Date.now() + durationMs;
+    if (activeWindowTimer !== null) {
+      window.clearTimeout(activeWindowTimer);
+    }
+    if (enabled && !isSpeaking) {
+      callbacks.onStatusChange('listening');
+    }
+    activeWindowTimer = window.setTimeout(() => {
+      activeWindowTimer = null;
+      if (!disposed && enabled && !isSpeaking && !isActiveWindowOpen()) {
+        callbacks.onStatusChange('standby');
+      }
+    }, durationMs + 50);
+  };
 
   const clearTimers = () => {
     if (restartTimer !== null) {
@@ -193,6 +249,10 @@ export function createLeoPresentationController(
     if (settleTimer !== null) {
       window.clearTimeout(settleTimer);
       settleTimer = null;
+    }
+    if (activeWindowTimer !== null) {
+      window.clearTimeout(activeWindowTimer);
+      activeWindowTimer = null;
     }
   };
 
@@ -219,7 +279,7 @@ export function createLeoPresentationController(
     if (disposed || !enabled || isSpeaking) return;
     if (restartTimer !== null) window.clearTimeout(restartTimer);
     const delayMs =
-      customDelayMs ?? Math.min(3200, 280 * Math.pow(1.5, Math.min(consecutiveErrors, 5)));
+      customDelayMs ?? Math.min(2800, 220 * Math.pow(1.45, Math.min(consecutiveErrors, 5)));
     restartTimer = window.setTimeout(() => {
       if (!disposed && enabled && !isSpeaking) {
         launchContinuousRecognition();
@@ -232,11 +292,16 @@ export function createLeoPresentationController(
     if (isSpeaking || now < echoBlockedUntilMs) return;
 
     const dedupeKey = `${intent.type}:${intent.targetSpread ?? ''}:${intent.flapAction ?? ''}`;
-    if (dedupeKey === lastDispatchedKey && now - lastDispatchedAtMs < 1350) {
+    if (dedupeKey === lastDispatchedKey && now - lastDispatchedAtMs < 1100) {
       return;
     }
     lastDispatchedKey = dedupeKey;
     lastDispatchedAtMs = now;
+
+    // Extend active listening window smoothly after any valid command so presenter can chain naturally
+    if (intent.type !== 'close_book') {
+      setActiveWindow(8000);
+    }
 
     callbacks.onTranscript(transcript, true);
     callbacks.onIntent(intent);
@@ -248,7 +313,7 @@ export function createLeoPresentationController(
     if (!Ctor) {
       enabled = false;
       callbacks.onStatusChange('error');
-      callbacks.onError('Browser belum mendukung Web Speech API. Gunakan tombol/ketik perintah Leo.');
+      callbacks.onError('Browser ini belum mendukung SpeechRecognition. Pakai Chrome/Edge atau ketik perintah Leo.');
       return;
     }
 
@@ -263,7 +328,7 @@ export function createLeoPresentationController(
     rec.onstart = () => {
       consecutiveErrors = 0;
       if (!isSpeaking && enabled) {
-        callbacks.onStatusChange('standby');
+        callbacks.onStatusChange(isActiveWindowOpen() ? 'listening' : 'standby');
       }
     };
 
@@ -297,8 +362,16 @@ export function createLeoPresentationController(
 
       if (candidates.length === 0) return;
 
-      const best = selectBestPresentationAlternative(candidates, true);
-      if (!best) return;
+      const requireWake = !isActiveWindowOpen();
+      const best = selectBestPresentationAlternative(candidates, requireWake);
+
+      // Show live transcript immediately while in Active Listening so user sees mic is hearing them!
+      if (!best) {
+        if (!requireWake) {
+          callbacks.onTranscript(candidates[0], isFinal);
+        }
+        return;
+      }
 
       callbacks.onStatusChange('listening');
       callbacks.onTranscript(best.transcript, isFinal);
@@ -312,20 +385,21 @@ export function createLeoPresentationController(
         const execute = () => {
           dispatchIntentDeduped(best.intent, best.transcript);
           if (!isSpeaking && enabled) {
-            // Brief restart clears the continuous recognition buffer so old wake-words don't re-trigger
+            // Brief restart clears the continuous transcript buffer cleanly
             stopRecSafe();
-            scheduleRestart(220);
+            scheduleRestart(180);
           }
         };
 
         if (isFinal) {
           execute();
         } else {
-          // Fast zero-latency settle (360ms) so live class feels instantaneous!
-          settleTimer = window.setTimeout(execute, 360);
+          // Wait slightly longer (600ms) for standalone "Leo" in case user continues "... next" in one breath!
+          const settleMs = best.intent.type === 'wake_ack' ? 680 : 320;
+          settleTimer = window.setTimeout(execute, settleMs);
         }
       } else if (isFinal) {
-        if (!isSpeaking && enabled) {
+        if (!isSpeaking && enabled && !isActiveWindowOpen()) {
           callbacks.onStatusChange('standby');
         }
       }
@@ -338,7 +412,24 @@ export function createLeoPresentationController(
         clearTimers();
         stopRecSafe();
         callbacks.onStatusChange('error');
-        callbacks.onError('Izin mikrofon ditolak. Aktifkan izin mic atau pakai tombol demo Leo.');
+        callbacks.onError('Izin mikrofon ditolak browser. Klik ikon gembok di address bar lalu Allow Microphone.');
+        return;
+      }
+      if (code === 'audio-capture') {
+        enabled = false;
+        clearTimers();
+        stopRecSafe();
+        callbacks.onStatusChange('error');
+        callbacks.onError('Mikrofon tidak terdeteksi. Cek perangkat mic Windows atau pakai tombol demo Leo.');
+        return;
+      }
+      if (code === 'network') {
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 2) {
+          callbacks.onError(
+            'Speech API browser butuh koneksi internet (Chrome/Edge). Pakai laci perintah Leo di kanan bawah.'
+          );
+        }
         return;
       }
       if (code === 'no-speech' || code === 'aborted') {
@@ -369,6 +460,9 @@ export function createLeoPresentationController(
       if (disposed) return;
       enabled = true;
       consecutiveErrors = 0;
+      // Immediately open a 10-second active listening window when mic is turned on
+      // so user can speak commands right away ("buka", "lanjut", "Leo next", etc.)!
+      setActiveWindow(LEO_ACTIVE_WINDOW_MS);
       if (!isSpeaking) {
         launchContinuousRecognition();
       }
@@ -376,6 +470,7 @@ export function createLeoPresentationController(
 
     stopListening() {
       enabled = false;
+      activeWindowUntilMs = 0;
       clearTimers();
       stopRecSafe();
       if (!isSpeaking) {
@@ -392,24 +487,32 @@ export function createLeoPresentationController(
       return true;
     },
 
-    async speakWithEchoGuard(text: string) {
+    openActiveWindow(durationMs = LEO_ACTIVE_WINDOW_MS) {
+      if (disposed || !enabled) return;
+      setActiveWindow(durationMs);
+    },
+
+    async speakWithEchoGuard(text: string, reopenActiveAfter = false) {
       if (disposed) return;
       const wasEnabled = enabled;
       isSpeaking = true;
       clearTimers();
-      // Immediately pause mic capture during TTS so speakers cannot feedback into mic
+      // Pause mic while Leo speaks so room speaker doesn't trigger echo loop
       stopRecSafe();
       callbacks.onStatusChange('speaking');
 
       await speakLeoNatural(text, 'id-ID');
 
       isSpeaking = false;
-      // Enforce 1400ms post-speech echo cooldown
       echoBlockedUntilMs = Date.now() + LEO_ECHO_COOLDOWN_MS;
 
       if (disposed) return;
       if (wasEnabled && enabled) {
-        callbacks.onStatusChange('standby');
+        if (reopenActiveAfter) {
+          setActiveWindow(LEO_ACTIVE_WINDOW_MS + LEO_ECHO_COOLDOWN_MS);
+        } else {
+          callbacks.onStatusChange('standby');
+        }
         scheduleRestart(LEO_ECHO_COOLDOWN_MS);
       } else {
         callbacks.onStatusChange('off');
@@ -432,6 +535,7 @@ export function createLeoPresentationController(
       disposed = true;
       enabled = false;
       isSpeaking = false;
+      activeWindowUntilMs = 0;
       clearTimers();
       stopRecSafe();
       stopLeoSpeech();

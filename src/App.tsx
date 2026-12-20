@@ -6,6 +6,7 @@ import { LeoPill } from './features/leo/LeoPill';
 import {
   createLeoPresentationController,
   LEO_GREETING_SCRIPT,
+  LEO_WAKE_ACK_SCRIPT,
   type LeoPresentationController,
   type LeoStatus,
 } from './features/leo/leoPresentationEngine';
@@ -119,16 +120,26 @@ export const App: React.FC = () => {
 
   const handleGreetAudience = useCallback(() => {
     showToast('Leo menyapa audiens ✓');
-    void leoControllerRef.current?.speakWithEchoGuard(LEO_GREETING_SCRIPT);
+    void leoControllerRef.current?.speakWithEchoGuard(LEO_GREETING_SCRIPT, true);
   }, [showToast]);
 
   // Execute parsed voice / text commands instantaneously
   const handleLeoIntent = useCallback(
     (intent: ParsedPresentationIntent) => {
       switch (intent.type) {
+        case 'wake_ack':
+          playLeoWakeChime();
+          showToast('Leo: “Ya, siap!” (langsung beri perintah)');
+          if (!voiceMutedRef.current) {
+            void leoControllerRef.current?.speakWithEchoGuard(LEO_WAKE_ACK_SCRIPT, true);
+          } else {
+            leoControllerRef.current?.openActiveWindow(10000);
+          }
+          break;
+
         case 'open_book':
           goToSpread(1);
-          showToast('Leo buka paspor ✓');
+          showToast('Leo buka ✓');
           playLeoConfirmTick();
           break;
 
@@ -238,11 +249,16 @@ export const App: React.FC = () => {
   useEffect(() => {
     const controller = createLeoPresentationController({
       onStatusChange: setLeoStatus,
-      onTranscript: (text) => setLastTranscript(text),
+      onTranscript: (text, isFinal) => {
+        setLastTranscript(text);
+        if (text && !isFinal) {
+          showToast(`Mendengar: “${text}”`);
+        }
+      },
       onIntent: handleLeoIntent,
       onError: (msg) => {
         setErrorMsg(msg);
-        window.setTimeout(() => setErrorMsg(null), 5000);
+        window.setTimeout(() => setErrorMsg(null), 6500);
       },
     });
     leoControllerRef.current = controller;
@@ -250,13 +266,13 @@ export const App: React.FC = () => {
       controller.dispose();
       leoControllerRef.current = null;
     };
-  }, [handleLeoIntent]);
+  }, [handleLeoIntent, showToast]);
 
   const handleToggleMic = useCallback(() => {
     const nowOn = leoControllerRef.current?.toggleListening() ?? false;
     if (nowOn) {
       playLeoWakeChime();
-      showToast('Leo Standby · Ucapkan “Leo next”');
+      showToast('Leo aktif mendengarkan (langsung ucapkan perintah)');
     } else {
       showToast('Mikrofon Leo dimatikan');
     }

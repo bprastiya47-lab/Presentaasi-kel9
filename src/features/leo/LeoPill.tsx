@@ -148,8 +148,16 @@ export const LeoPill: React.FC<LeoPillProps> = ({
 
       {/* Whisper-Small ReFourX Corner Pill */}
       <div
-        className={`flex h-9 items-center gap-1 rounded-full border border-white/14 bg-[#0F1410]/90 p-1 pr-1.5 text-[#F4F7F4] shadow-lg backdrop-blur-md transition hover:opacity-100 ${
-          isMicActive || drawerOpen ? 'opacity-100' : 'opacity-70'
+        className={`flex h-9 items-center gap-1 rounded-full border p-1 pr-1.5 text-[#F4F7F4] shadow-lg backdrop-blur-md transition hover:opacity-100 ${
+          status === 'listening'
+            ? 'border-[#C4F135] bg-[#0F1410] opacity-100 ring-2 ring-[#C4F135]/35'
+            : status === 'speaking'
+              ? 'border-[#C4F135]/70 bg-[#0F1410] opacity-100'
+              : status === 'error'
+                ? 'border-rose-400/70 bg-[#1B1012] opacity-100'
+                : isMicActive || drawerOpen
+                  ? 'border-white/20 bg-[#0F1410]/95 opacity-100'
+                  : 'border-white/14 bg-[#0F1410]/90 opacity-75'
         }`}
       >
         <button
@@ -161,7 +169,7 @@ export const LeoPill: React.FC<LeoPillProps> = ({
         >
           <div className="relative">
             <LeoLogo size={26} active={isMicActive} />
-            {status === 'standby' && (
+            {(status === 'standby' || status === 'listening') && (
               <span className="absolute -right-0.5 -top-0.5 flex h-2 w-2">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#C4F135] opacity-75" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-[#C4F135]" />
@@ -170,19 +178,26 @@ export const LeoPill: React.FC<LeoPillProps> = ({
           </div>
 
           {status === 'listening' || status === 'speaking' ? (
-            <span className="flex h-3 items-center gap-[2px]" aria-hidden="true">
-              <span className="leo-eq-bar h-2 w-[2px] rounded-full bg-[#C4F135]" />
-              <span
-                className="leo-eq-bar h-3 w-[2px] rounded-full bg-[#C4F135]"
-                style={{ animationDelay: '140ms' }}
-              />
-              <span
-                className="leo-eq-bar h-2 w-[2px] rounded-full bg-[#C4F135]"
-                style={{ animationDelay: '280ms' }}
-              />
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="flex h-3 items-center gap-[2px]" aria-hidden="true">
+                <span className="leo-eq-bar h-2 w-[2px] rounded-full bg-[#C4F135]" />
+                <span
+                  className="leo-eq-bar h-3 w-[2px] rounded-full bg-[#C4F135]"
+                  style={{ animationDelay: '140ms' }}
+                />
+                <span
+                  className="leo-eq-bar h-2 w-[2px] rounded-full bg-[#C4F135]"
+                  style={{ animationDelay: '280ms' }}
+                />
+              </span>
+              <span className="text-[10px] font-bold tracking-wide text-[#C4F135]">
+                {status === 'listening' ? 'Dengar' : 'Bicara'}
+              </span>
+            </div>
           ) : (
-            <span className="text-[11px] font-bold tracking-wide text-white">Leo</span>
+            <span className="text-[11px] font-bold tracking-wide text-white">
+              {status === 'standby' ? 'Leo · On' : status === 'error' ? 'Mic !' : 'Leo'}
+            </span>
           )}
         </button>
 
