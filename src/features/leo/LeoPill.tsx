@@ -5,7 +5,6 @@ import {
   ChevronUp,
   ChevronDown,
   Send,
-  Sparkles,
   Mic,
   Radio,
   Zap,
@@ -208,7 +207,7 @@ export const LeoPill: React.FC<LeoPillProps> = ({
           {/* Header */}
           <div className="mb-2.5 flex items-center justify-between">
             <div className="flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5 text-[#C4F135]" />
+              <LeoLogo size={20} active={isMicActive} />
               <span className="text-[11px] font-bold tracking-wide text-white">Leo AI · Far-Field</span>
             </div>
             <div className="flex items-center gap-1">
@@ -529,8 +528,8 @@ export const LeoPill: React.FC<LeoPillProps> = ({
           aria-label={status === 'speaking' ? 'Hentikan suara Leo' : 'Toggle Mikrofon Leo AI'}
           className="flex items-center gap-1.5 rounded-full pr-1 focus:outline-none"
         >
-          <div className="relative">
-            <LeoLogo size={26} active={isMicActive} />
+          <div className="relative flex items-center">
+            <LeoLogo size={28} active={isMicActive} />
             {(status === 'standby' || status === 'listening') && (
               <span className="absolute -right-0.5 -top-0.5 flex h-2 w-2">
                 <span

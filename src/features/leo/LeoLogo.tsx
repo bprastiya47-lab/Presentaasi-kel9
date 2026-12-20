@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useEffect, useRef } from 'react';
 
 interface LeoLogoProps {
   size?: number;
@@ -7,88 +7,58 @@ interface LeoLogoProps {
   className?: string;
 }
 
+const LEO_LOGO_VIDEO_SRC = '/assets/aistudio/Logo_reveal_animation_on_dark_918dbdf4_961cb3e0.mp4';
+
+const getSizeClass = (size: number): string => {
+  if (size <= 20) return 'h-5 w-5';
+  if (size <= 26) return 'h-[26px] w-[26px]';
+  if (size <= 28) return 'h-7 w-7';
+  if (size <= 32) return 'h-8 w-8';
+  return 'h-9 w-9';
+};
+
 /**
- * Custom ReFourX "Leo" Copilot Emblem (Ported directly from ReFourX):
- * Sculpted obsidian squircle framing a stylized geometric "L" acoustic wave crest
- * paired with a sharp #C4F135 electric-lime voice spark.
+ * Animated Leo AI brand emblem powered by the custom dark logo reveal video.
  */
 export const LeoLogo: React.FC<LeoLogoProps> = ({
   size = 36,
   active = false,
-  inverted = false,
   className = '',
 }) => {
-  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-  const gradBg = `leo-bg-${uid}`;
-  const gradWave = `leo-wave-${uid}`;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  const bgStart = inverted ? '#0B0F0C' : '#181E1A';
-  const bgEnd = inverted ? '#070A08' : '#0B0F0C';
-  const strokeMain = inverted ? '#C4F135' : '#F4F7F4';
-  const accentColor = '#C4F135';
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = true;
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {});
+    }
+  }, []);
 
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 64 64"
-      fill="none"
+    <span
       aria-hidden="true"
       data-testid="leo-brand-logo"
-      className={`shrink-0 ${className}`}
+      className={`relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border bg-[#14171A] transition ${getSizeClass(size)} ${
+        active
+          ? 'border-[#C4F135] shadow-[0_0_10px_rgba(196,241,53,0.35)]'
+          : 'border-white/20'
+      } ${className}`}
     >
-      <defs>
-        <linearGradient id={gradBg} x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={bgStart} />
-          <stop offset="100%" stopColor={bgEnd} />
-        </linearGradient>
-        <linearGradient id={gradWave} x1="18" y1="16" x2="46" y2="48" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#F4F7F4" />
-          <stop offset="100%" stopColor="#B8C2BC" />
-        </linearGradient>
-      </defs>
-
-      <rect
-        x="2"
-        y="2"
-        width="60"
-        height="60"
-        rx="18"
-        fill={`url(#${gradBg})`}
-        stroke={active ? accentColor : 'rgba(255,255,255,0.14)'}
-        strokeWidth={active ? '2.2' : '1.4'}
+      <video
+        ref={videoRef}
+        src={LEO_LOGO_VIDEO_SRC}
+        autoPlay
+        loop
+        muted
+        playsInline
+        preload="auto"
+        disablePictureInPicture
+        className="h-full w-full scale-[1.12] object-cover object-center pointer-events-none"
       />
-
-      <circle
-        cx="32"
-        cy="32"
-        r="21"
-        stroke={active ? 'rgba(196,241,53,0.28)' : 'rgba(255,255,255,0.06)'}
-        strokeWidth="1.2"
-      />
-
-      <path
-        d="M 21 19 L 21 41 C 21 43.2 22.8 45 25 45 L 41 45"
-        stroke={inverted ? strokeMain : `url(#${gradWave})`}
-        strokeWidth="4.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-
-      <path
-        d="M 31 24 L 31 37"
-        stroke={accentColor}
-        strokeWidth="4.2"
-        strokeLinecap="round"
-      />
-      <path
-        d="M 40 28.5 L 40 37"
-        stroke={inverted ? '#F4F7F4' : '#C8D0CA'}
-        strokeWidth="4.2"
-        strokeLinecap="round"
-      />
-
-      <circle cx="40" cy="20.5" r="3" fill={accentColor} />
-    </svg>
+    </span>
   );
 };
+

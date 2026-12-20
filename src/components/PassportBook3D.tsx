@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { BackCoverFace, ClosingCard, FrontCoverFace } from './PassportCovers';
 import {
   Spread1Left,
@@ -257,31 +257,6 @@ export const PassportBook3D: React.FC<PassportBook3DProps> = ({
       className="passport-scene relative flex h-full w-full items-center justify-center px-4 py-6 sm:px-8"
       style={{ ['--page-font-scale' as string]: effectiveFontScale }}
     >
-      {/* Left & Right Circular Edge Navigation Arrows (Matching Keyframes 1–8) */}
-      {spreadIndex > 0 && (
-        <button
-          type="button"
-          onClick={onPrev}
-          title="Halaman Sebelumnya (←)"
-          aria-label="Halaman Sebelumnya"
-          className="fixed left-4 top-1/2 z-40 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/48 text-white shadow-xl backdrop-blur-md transition hover:scale-105 hover:bg-black/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C4F135]"
-        >
-          <ChevronLeft className="h-5 w-5" />
-        </button>
-      )}
-
-      {spreadIndex < 8 && (
-        <button
-          type="button"
-          onClick={onNext}
-          title="Halaman Berikutnya (→ / Space)"
-          aria-label="Halaman Berikutnya"
-          className="fixed right-4 top-1/2 z-40 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white/15 bg-black/48 text-white shadow-xl backdrop-blur-md transition hover:scale-105 hover:bg-black/75 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C4F135]"
-        >
-          <ChevronRight className="h-5 w-5" />
-        </button>
-      )}
-
       {/* 3D Passport Book Container */}
       <div
         className={`passport-book-3d relative ${bookSizeClass}`}
