@@ -39,7 +39,6 @@ export const FrontCoverFace: React.FC<FrontCoverProps> = ({ onOpen }) => {
       <div className="relative z-10 pl-4">
         <div className="flex items-start justify-between text-[11px] font-semibold tracking-[0.18em] text-[#C8D6F4]/85">
           <span className="font-mono-code uppercase">{PRESENTATION_META.groupLabel}</span>
-          <span className="font-mono-code">{PRESENTATION_META.year}</span>
         </div>
 
         <div className="mt-4 text-center">
@@ -96,7 +95,7 @@ export const BackCoverFace: React.FC<{ onReopen: () => void }> = ({ onReopen }) 
 
       <div className="pr-4 text-center">
         <span className="font-mono-code text-[11px] font-semibold tracking-[0.26em] text-[#C4D4F5]/80">
-          {PRESENTATION_META.groupLabel} · {PRESENTATION_META.year}
+          {PRESENTATION_META.groupLabel}
         </span>
       </div>
 
@@ -124,7 +123,7 @@ export const BackCoverFace: React.FC<{ onReopen: () => void }> = ({ onReopen }) 
           ))}
         </div>
         <span className="mt-1.5 font-mono-code text-[10px] tracking-[0.22em] text-[#C4D4F5]/75">
-          KELOMPOK 9 · 2026
+          KELOMPOK 9
         </span>
       </div>
     </div>
@@ -145,7 +144,7 @@ export const ClosingCard: React.FC<{
           <span className="rounded-full bg-[#233570] px-3 py-1 font-mono-code text-[11px] font-bold tracking-widest text-white">
             PENUTUP · Q&amp;A
           </span>
-          <GoldFoilSeal topText="ADAPTIF" mainText="2026" size={64} />
+          <GoldFoilSeal topText="KEL. 9" mainText="ADAPTIF" size={64} />
         </div>
 
         <h2 className="mt-5 font-display text-[clamp(2rem,3.4vw,3rem)] uppercase leading-[0.98] text-[#1D2D66]">
@@ -161,7 +160,7 @@ export const ClosingCard: React.FC<{
         </p>
 
         <div className="mt-6">
-          <RubberStampRect topLabel="KELOMPOK 9" mainText="SELESAI" bottomLabel="2026" />
+          <RubberStampRect topLabel="KELOMPOK 9" mainText="SELESAI" bottomLabel="PRESENTASI" />
         </div>
       </div>
 

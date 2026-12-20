@@ -1,12 +1,16 @@
 /**
- * Leo Voice Profile & Natural TTS Preprocessor (Ported from ReFourX — 100% Local Web SpeechSynthesis)
- * Prioritizes Google Bahasa Indonesia / Microsoft Ardi / Neural / Natural voices with natural pitch (1.01).
+ * Leo Voice Profile & Natural TTS Preprocessor (100% Local Web SpeechSynthesis)
+ * Prioritizes Google Bahasa Indonesia / Microsoft Ardi / Neural / Natural voices
+ * with natural pitch (1.01) and crisp presentation rate (1.08).
  */
 
 import { readSafeStorage, writeSafeStorage } from './safeStorage';
 
 export type VoiceCommandLanguage = 'id-ID' | 'en-US';
 export type LeoVoiceGender = 'male' | 'female' | 'system';
+
+export const LEO_DEFAULT_TTS_PITCH = 1.01;
+export const LEO_DEFAULT_TTS_RATE = 1.08;
 
 const LEO_VOICE_GENDER_STORAGE_ID = 'passport_leo_voice_gender_v1';
 
@@ -125,7 +129,8 @@ export function selectPreferredLeoVoice<T extends VoiceCandidateLike>(
     let score = 0;
     if (vLang === targetLang) score += 12;
     if (isHighQualityNeural) score += 45;
-    if (lowerName.includes('google bahasa indonesia')) score += 20;
+    if (lowerName.includes('google bahasa indonesia')) score += 22;
+    if (lowerName.includes('microsoft ardi')) score += 18;
     if (v.localService) score += 3;
 
     let matchedTarget = false;
@@ -161,10 +166,10 @@ export function selectPreferredLeoVoice<T extends VoiceCandidateLike>(
 export function resolveLeoVoicePitch(
   gender: LeoVoiceGender,
   matchedGender: boolean,
-  basePitch = 1.01
+  basePitch = LEO_DEFAULT_TTS_PITCH
 ): number {
   if (gender === 'system') return 1.0;
-  const safeBase = Number.isFinite(basePitch) ? basePitch : 1.01;
+  const safeBase = Number.isFinite(basePitch) ? basePitch : LEO_DEFAULT_TTS_PITCH;
   if (gender === 'male') {
     const target = matchedGender ? safeBase : 0.96;
     return Number(Math.max(0.94, Math.min(1.06, target)).toFixed(2));
@@ -173,6 +178,10 @@ export function resolveLeoVoicePitch(
   return Number(Math.max(0.98, Math.min(1.08, target)).toFixed(2));
 }
 
+/**
+ * Cleans punctuation, typographic separators, and Indonesian presentation abbreviations
+ * so classroom TTS reads smoothly without awkward pauses or robotic spelling.
+ */
 export function prepareNaturalTtsText(
   rawText: string,
   lang: VoiceCommandLanguage = 'id-ID'
@@ -181,11 +190,29 @@ export function prepareNaturalTtsText(
   if (!input) return '';
   const isEn = lang === 'en-US';
 
-  return input
+  let text = input
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0E}\u{FE0F}\u{200D}]/gu, ' ')
     .replace(/[*_`~#]+/g, '')
+    .replace(/\s*\/\/\s*/g, ', ')
     .replace(/\s*[·•|—–]\s*/g, ', ')
-    .replace(/\s*&\s*/g, isEn ? ' and ' : ' dan ')
+    .replace(/([A-Za-zÀ-ÿ])\s*\/\s*([A-Za-zÀ-ÿ])/g, isEn ? '$1 or $2' : '$1 atau $2')
+    .replace(/\s*\/\s*/g, ', ')
+    .replace(/\s*&\s*/g, isEn ? ' and ' : ' dan ');
+
+  if (!isEn) {
+    text = text
+      .replace(/\bQ\s*(?:dan|&|n)\s*A\b/gi, 'tanya jawab')
+      .replace(/\bNIM\b/g, 'nomor induk mahasiswa')
+      .replace(/\bSOP\b/g, 'S O P')
+      .replace(/\bBab\s*1\b/gi, 'Bab satu')
+      .replace(/\bBab\s*2\b/gi, 'Bab dua')
+      .replace(/\bBab\s*3\b/gi, 'Bab tiga')
+      .replace(/\bBab\s*4\b/gi, 'Bab empat')
+      .replace(/\bBab\s*5\b/gi, 'Bab lima')
+      .replace(/\bKelompok\s*9\b/gi, 'Kelompok sembilan');
+  }
+
+  return text
     .replace(/\s*,\s*,+/g, ', ')
     .replace(/\s+([,.;!?])/g, '$1')
     .replace(/\s+/g, ' ')

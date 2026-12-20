@@ -20,7 +20,6 @@ export interface SpreadMeta {
 export const PRESENTATION_META = {
   code: 'KELOMPOK 9 // PRESENTASI',
   groupLabel: 'KELOMPOK 9',
-  year: '2026',
   title: 'Perubahan Organisasi & Manajemen Stres',
   subtitle:
     'Memahami bagaimana organisasi beradaptasi dengan situasi baru, kenapa orang sering menolak perubahan, dan bagaimana menjaga kesehatan mental di tengah tekanan kerja.',

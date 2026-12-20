@@ -4,18 +4,33 @@ import { PassportBook3D } from './components/PassportBook3D';
 import { ProjectorToolbar } from './components/ProjectorToolbar';
 import { LeoPill } from './features/leo/LeoPill';
 import {
-  createLeoPresentationController,
-  LEO_GREETING_SCRIPT,
-  LEO_WAKE_ACK_SCRIPT,
-  type LeoPresentationController,
-  type LeoStatus,
-} from './features/leo/leoPresentationEngine';
+  INITIAL_MIC_SIGNAL,
+  loadSelectedMicDeviceId,
+  type MicSignalSnapshot,
+} from './features/leo/farFieldMicMonitor';
 import {
   playLeoConfirmTick,
+  playLeoListeningExpiredTone,
   playLeoWakeChime,
   playPageFlipSfx,
 } from './features/leo/leoAudioFx';
+import { getSpreadSummaryScript, resolveTopicAnswer } from './features/leo/leoKnowledgeHelper';
+import {
+  createLeoPresentationController,
+  LEO_GREETING_SCRIPT,
+  LEO_WAKE_ACK_SCRIPT,
+  loadLeoDistancePreset,
+  loadLeoResponseMode,
+  saveLeoResponseMode,
+  type ActiveWindowSnapshot,
+  type LeoDistancePreset,
+  type LeoPresentationController,
+  type LeoResponseMode,
+  type LeoStatus,
+} from './features/leo/leoPresentationEngine';
 import type { ParsedPresentationIntent } from './features/leo/presentationIntentParser';
+
+const MULTI_COMMAND_STEP_DELAY_MS = 420;
 
 export const App: React.FC = () => {
   const [spreadIndex, setSpreadIndex] = useState<number>(0);
@@ -32,19 +47,35 @@ export const App: React.FC = () => {
   // Leo AI voice state
   const [leoStatus, setLeoStatus] = useState<LeoStatus>('off');
   const [voiceMuted, setVoiceMuted] = useState<boolean>(false);
+  const [distancePreset, setDistancePreset] = useState<LeoDistancePreset>(() =>
+    loadLeoDistancePreset()
+  );
+  const [responseMode, setResponseMode] = useState<LeoResponseMode>(() => loadLeoResponseMode());
+  const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>(() =>
+    loadSelectedMicDeviceId()
+  );
   const [lastTranscript, setLastTranscript] = useState<string>('');
   const [toastLabel, setToastLabel] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [leoController, setLeoController] = useState<LeoPresentationController | null>(null);
 
   const leoControllerRef = useRef<LeoPresentationController | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const errorTimerRef = useRef<number | null>(null);
+  const chainTimersRef = useRef<number[]>([]);
+
   const voiceMutedRef = useRef(voiceMuted);
+  const responseModeRef = useRef(responseMode);
   const sfxEnabledRef = useRef(sfxEnabled);
   const spreadIndexRef = useRef(spreadIndex);
 
   useEffect(() => {
     voiceMutedRef.current = voiceMuted;
   }, [voiceMuted]);
+
+  useEffect(() => {
+    responseModeRef.current = responseMode;
+  }, [responseMode]);
 
   useEffect(() => {
     sfxEnabledRef.current = sfxEnabled;
@@ -54,6 +85,11 @@ export const App: React.FC = () => {
     spreadIndexRef.current = spreadIndex;
   }, [spreadIndex]);
 
+  const clearChainTimers = useCallback(() => {
+    chainTimersRef.current.forEach((id) => window.clearTimeout(id));
+    chainTimersRef.current = [];
+  }, []);
+
   const showToast = useCallback((msg: string) => {
     setErrorMsg(null);
     setToastLabel(msg);
@@ -61,6 +97,7 @@ export const App: React.FC = () => {
       window.clearTimeout(toastTimerRef.current);
     }
     toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
       setToastLabel('');
     }, 3200);
   }, []);
@@ -76,6 +113,7 @@ export const App: React.FC = () => {
       if (current === 3 && clamped !== 3) setLewinFlapOpen(false);
       if (current === 4 && clamped !== 4) setBab2FlapOpen(false);
       if (clamped === 0 || clamped === 8) setFocusedSide(null);
+      spreadIndexRef.current = clamped;
       setSpreadIndex(clamped);
     }
   }, []);
@@ -110,31 +148,53 @@ export const App: React.FC = () => {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // Speak helper honoring Mute toggle & Echo Guard
-  const respondWithLeo = useCallback((spokenText: string, forceSpeak = false) => {
-    playLeoConfirmTick();
-    if (!voiceMutedRef.current || forceSpeak) {
-      void leoControllerRef.current?.speakWithEchoGuard(spokenText);
-    }
-  }, []);
+  // Speak helper honoring Mute toggle & zero-lock Echo Guard
+  const respondWithLeo = useCallback(
+    (spokenText: string, reopenActiveAfter = false, forceSpeak = false) => {
+      playLeoConfirmTick();
+      if (!voiceMutedRef.current || forceSpeak) {
+        void leoControllerRef.current?.speakWithEchoGuard(spokenText, reopenActiveAfter);
+      } else {
+        // 0ms echo cooldown when muted: keep mic unlocked!
+        leoControllerRef.current?.openActiveWindow();
+      }
+    },
+    []
+  );
 
   const handleGreetAudience = useCallback(() => {
     showToast('Leo menyapa audiens ✓');
     void leoControllerRef.current?.speakWithEchoGuard(LEO_GREETING_SCRIPT, true);
   }, [showToast]);
 
-  // Execute parsed voice / text commands instantaneously
-  const handleLeoIntent = useCallback(
+  const handleInterruptSpeech = useCallback(() => {
+    clearChainTimers();
+    leoControllerRef.current?.interruptSpeech();
+    playLeoConfirmTick();
+    showToast('Suara Leo dihentikan — siap mendengar ✓');
+  }, [clearChainTimers, showToast]);
+
+  // Execute a single parsed voice / text command instantaneously
+  const executeSingleIntent = useCallback(
     (intent: ParsedPresentationIntent) => {
       switch (intent.type) {
         case 'wake_ack':
           playLeoWakeChime();
-          showToast('Leo: “Ya, siap!” (langsung beri perintah)');
-          if (!voiceMutedRef.current) {
+          if (responseModeRef.current === 'voice_chime' && !voiceMutedRef.current) {
+            showToast('Leo: “Ya, siap!” (langsung beri perintah)');
             void leoControllerRef.current?.speakWithEchoGuard(LEO_WAKE_ACK_SCRIPT, true);
           } else {
-            leoControllerRef.current?.openActiveWindow(10000);
+            // Fast-Ack Mode (Mode Kilat): instant chime + green toast with 0ms mic lock!
+            showToast('Leo siap ✓ (langsung beri perintah)');
+            leoControllerRef.current?.openActiveWindow();
           }
+          break;
+
+        case 'stop_speaking':
+          clearChainTimers();
+          leoControllerRef.current?.interruptSpeech();
+          playLeoConfirmTick();
+          showToast('Leo berhenti bicara ✓');
           break;
 
         case 'open_book':
@@ -203,6 +263,26 @@ export const App: React.FC = () => {
           playLeoConfirmTick();
           break;
 
+        case 'toggle_fullscreen':
+          handleToggleFullscreen();
+          showToast('Leo layar penuh ✓');
+          playLeoConfirmTick();
+          break;
+
+        case 'font_zoom':
+          if (intent.fontAction === 'increase') {
+            setFontScale((s) => Number(Math.min(1.45, s + 0.1).toFixed(2)));
+            showToast('Leo perbesar teks ✓');
+          } else if (intent.fontAction === 'decrease') {
+            setFontScale((s) => Number(Math.max(0.85, s - 0.1).toFixed(2)));
+            showToast('Leo perkecil teks ✓');
+          } else {
+            setFontScale(1.0);
+            showToast('Leo reset ukuran teks ✓');
+          }
+          playLeoConfirmTick();
+          break;
+
         case 'toggle_flap': {
           const idx = spreadIndexRef.current;
           if (idx === 3) {
@@ -226,11 +306,32 @@ export const App: React.FC = () => {
           break;
         }
 
+        case 'explain_current': {
+          const summary = getSpreadSummaryScript(spreadIndexRef.current);
+          showToast('Leo merangkum halaman ini ✓');
+          respondWithLeo(summary, true);
+          break;
+        }
+
+        case 'ask_topic': {
+          const answer = resolveTopicAnswer(intent.topicQuery || intent.cleanedCommand);
+          if (answer) {
+            goToSpread(answer.targetSpread);
+            showToast(`Leo → ${answer.targetLabel} ✓`);
+            respondWithLeo(answer.answerScript, true);
+          } else {
+            const fallbackSummary = getSpreadSummaryScript(spreadIndexRef.current);
+            showToast('Leo menjelaskan halaman aktif ✓');
+            respondWithLeo(fallbackSummary, true);
+          }
+          break;
+        }
+
         case 'close_book':
           goToSpread(8);
           setFocusedSide(null);
           showToast('Leo tutup paspor ✓');
-          respondWithLeo('Terima kasih semuanya, sesi tanya jawab dimulai.');
+          respondWithLeo('Terima kasih semuanya, sesi tanya jawab dimulai.', false);
           break;
 
         case 'greet_audience':
@@ -242,10 +343,38 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [goToSpread, handleGreetAudience, respondWithLeo, showToast]
+    [clearChainTimers, goToSpread, handleGreetAudience, handleToggleFullscreen, respondWithLeo, showToast]
   );
 
-  // Initialize ReFourX Leo Presentation Voice Controller
+  // Execute single or chained commands smoothly with 420ms animation pacing between steps
+  const handleLeoIntents = useCallback(
+    (intents: ParsedPresentationIntent[]) => {
+      if (intents.length === 0) return;
+      clearChainTimers();
+
+      if (intents.length === 1) {
+        executeSingleIntent(intents[0]);
+        return;
+      }
+
+      const chainLabels = intents.map((i) => i.targetLabel || i.type).join(' → ');
+      showToast(`Leo berantai: ${chainLabels}`);
+
+      intents.forEach((intent, idx) => {
+        if (idx === 0) {
+          executeSingleIntent(intent);
+        } else {
+          const timerId = window.setTimeout(() => {
+            executeSingleIntent(intent);
+          }, idx * MULTI_COMMAND_STEP_DELAY_MS);
+          chainTimersRef.current.push(timerId);
+        }
+      });
+    },
+    [clearChainTimers, executeSingleIntent, showToast]
+  );
+
+  // Initialize Upgraded Far-Field Leo Presentation Voice Controller
   useEffect(() => {
     const controller = createLeoPresentationController({
       onStatusChange: setLeoStatus,
@@ -255,28 +384,116 @@ export const App: React.FC = () => {
           showToast(`Mendengar: “${text}”`);
         }
       },
-      onIntent: handleLeoIntent,
+      onIntents: handleLeoIntents,
       onError: (msg) => {
         setErrorMsg(msg);
-        window.setTimeout(() => setErrorMsg(null), 6500);
+        if (errorTimerRef.current !== null) {
+          window.clearTimeout(errorTimerRef.current);
+        }
+        errorTimerRef.current = window.setTimeout(() => {
+          errorTimerRef.current = null;
+          setErrorMsg(null);
+        }, 6500);
+      },
+      onActiveWindowExpired: () => {
+        if (sfxEnabledRef.current) {
+          playLeoListeningExpiredTone();
+        }
+      },
+      onWatchdogRecovered: () => {
+        showToast('Leo menyegarkan mic otomatis ✓');
       },
     });
     leoControllerRef.current = controller;
+    setLeoController(controller);
+
     return () => {
+      clearChainTimers();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+        errorTimerRef.current = null;
+      }
       controller.dispose();
       leoControllerRef.current = null;
+      setLeoController(null);
     };
-  }, [handleLeoIntent, showToast]);
+  }, [clearChainTimers, handleLeoIntents, showToast]);
+
+  const subscribeMicSignal = useCallback(
+    (listener: (snapshot: MicSignalSnapshot) => void) => {
+      if (leoController) {
+        return leoController.subscribeMicSignal(listener);
+      }
+      listener(INITIAL_MIC_SIGNAL);
+      return () => {};
+    },
+    [leoController]
+  );
+
+  const subscribeActiveWindow = useCallback(
+    (listener: (snapshot: ActiveWindowSnapshot) => void) => {
+      if (leoController) {
+        return leoController.subscribeActiveWindow(listener);
+      }
+      listener({ active: false, remainingMs: 0, totalMs: 25000, progress: 0 });
+      return () => {};
+    },
+    [leoController]
+  );
 
   const handleToggleMic = useCallback(() => {
     const nowOn = leoControllerRef.current?.toggleListening() ?? false;
     if (nowOn) {
       playLeoWakeChime();
-      showToast('Leo aktif mendengarkan (langsung ucapkan perintah)');
+      showToast(
+        distancePreset === 'classroom_far'
+          ? 'Leo Kelas 5–10m aktif (langsung beri perintah)'
+          : 'Leo aktif mendengarkan (langsung beri perintah)'
+      );
     } else {
       showToast('Mikrofon Leo dimatikan');
     }
-  }, [showToast]);
+  }, [distancePreset, showToast]);
+
+  const handleChangeDistancePreset = useCallback(
+    (preset: LeoDistancePreset) => {
+      setDistancePreset(preset);
+      leoControllerRef.current?.setDistancePreset(preset);
+      showToast(
+        preset === 'classroom_far'
+          ? 'Mode Kelas Jauh 5–10m aktif (window 25 dtk)'
+          : 'Mode Meja 1–3m aktif (window 12 dtk)'
+      );
+    },
+    [showToast]
+  );
+
+  const handleChangeResponseMode = useCallback(
+    (mode: LeoResponseMode) => {
+      setResponseMode(mode);
+      saveLeoResponseMode(mode);
+      showToast(
+        mode === 'fast_chime'
+          ? 'Mode Kilat: Wake balas chime (0ms jeda mic)'
+          : 'Mode Suara + Chime aktif'
+      );
+    },
+    [showToast]
+  );
+
+  const handleSelectMicDevice = useCallback(
+    (deviceId: string) => {
+      setSelectedMicDeviceId(deviceId);
+      void leoControllerRef.current?.setMicDevice(deviceId).then((ok) => {
+        showToast(ok ? 'Perangkat mikrofon diperbarui ✓' : 'Menggunakan mikrofon default sistem');
+      });
+    },
+    [showToast]
+  );
 
   // Secret Reliable Keyboard Fallback (Always Active During Live Class!)
   useEffect(() => {
@@ -284,7 +501,10 @@ export const App: React.FC = () => {
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
         return;
       }
@@ -387,10 +607,16 @@ export const App: React.FC = () => {
       <LeoPill
         status={leoStatus}
         voiceMuted={voiceMuted}
+        distancePreset={distancePreset}
+        responseMode={responseMode}
+        selectedMicDeviceId={selectedMicDeviceId}
         lastTranscript={lastTranscript}
         toastLabel={toastLabel}
         errorMsg={errorMsg}
+        subscribeMicSignal={subscribeMicSignal}
+        subscribeActiveWindow={subscribeActiveWindow}
         onToggleMic={handleToggleMic}
+        onInterruptSpeech={handleInterruptSpeech}
         onToggleVoiceMute={() => {
           setVoiceMuted((v) => {
             const next = !v;
@@ -398,6 +624,9 @@ export const App: React.FC = () => {
             return next;
           });
         }}
+        onChangeDistancePreset={handleChangeDistancePreset}
+        onChangeResponseMode={handleChangeResponseMode}
+        onSelectMicDevice={handleSelectMicDevice}
         onSubmitCommand={(cmd) => leoControllerRef.current?.submitTextCommand(cmd)}
         onGreetAudience={handleGreetAudience}
       />

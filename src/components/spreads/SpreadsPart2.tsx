@@ -414,8 +414,8 @@ export const Spread7Right: React.FC<SpreadPageProps> = ({ focusedSide, onToggleF
 
       {/* Exit Stamp + Gold Foil Seal */}
       <div className="flex shrink-0 items-center justify-between pt-2">
-        <RubberStampRect topLabel="KELOMPOK 9" mainText="SELESAI" bottomLabel="2026" />
-        <GoldFoilSeal topText="ADAPTIF" mainText="2026" size={78} />
+        <RubberStampRect topLabel="KELOMPOK 9" mainText="SELESAI" bottomLabel="PRESENTASI" />
+        <GoldFoilSeal topText="KEL. 9" mainText="ADAPTIF" size={78} />
       </div>
     </div>
   );

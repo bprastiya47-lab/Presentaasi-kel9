@@ -65,7 +65,7 @@ export const Spread1Left: React.FC<SpreadPageProps> = ({ focusedSide, onToggleFo
                   05
                 </div>
               </div>
-              <RubberStampCircle topText="KEL. 9" bottomText="2026" color="blue" />
+              <RubberStampCircle topText="KEL. 9" bottomText="ADAPTIF" color="blue" />
             </div>
           </div>
         </div>
@@ -84,7 +84,7 @@ export const Spread1Left: React.FC<SpreadPageProps> = ({ focusedSide, onToggleFo
       {/* Bottom Passport MRZ */}
       <div className="border-t border-zinc-900/15 pt-2.5 font-mono-code text-[0.62em] leading-relaxed tracking-[0.15em] text-zinc-400">
         <div>P&lt;IDN&lt;&lt;KELOMPOK&lt;9&lt;&lt;PERUBAHAN&lt;ORGANISASI&lt;&lt;</div>
-        <div>2026&lt;&lt;MANAJEMEN&lt;STRES&lt;&lt;ADAPTIF&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;</div>
+        <div>IDN&lt;&lt;MANAJEMEN&lt;STRES&lt;&lt;ADAPTIF&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;&lt;</div>
       </div>
     </div>
   );
@@ -136,7 +136,7 @@ export const Spread1Right: React.FC<SpreadPageProps> = ({ focusedSide, onToggleF
       {/* Bottom Tilted HELLO Sticker */}
       <div className="flex items-end justify-between pt-2">
         <span className="font-editorial-serif text-[1.02em] italic text-[#2F47F0]">
-          Kelompok 9 · 2026
+          Kelompok 9
         </span>
         <HelloNameSticker label="KELOMPOK 9" sublabel="PERUBAHAN & STRES" className="-mb-3 -mr-2" />
       </div>

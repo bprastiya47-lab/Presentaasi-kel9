@@ -140,7 +140,7 @@ export const RubberStampCircle: React.FC<{
 };
 
 /**
- * Rectangular Passport Exit Stamp (inspired by "EXIT 2026 CLEARED" in Keyframe 8).
+ * Rectangular Passport Exit Stamp.
  */
 export const RubberStampRect: React.FC<{
   topLabel: string;
@@ -219,7 +219,7 @@ export const HelloNameSticker: React.FC<{
   label: string;
   sublabel?: string;
   className?: string;
-}> = ({ label, sublabel = 'KELOMPOK 9 · 2026', className = '' }) => (
+}> = ({ label, sublabel = 'KELOMPOK 9', className = '' }) => (
   <div
     className={`inline-block w-[156px] -rotate-6 rounded-xl border-2 border-white bg-[#E34A5F] p-1 shadow-[0_10px_22px_rgba(0,0,0,0.22)] select-none ${className}`}
   >
