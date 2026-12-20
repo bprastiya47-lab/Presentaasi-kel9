@@ -43,20 +43,22 @@ export interface ActiveWindowSnapshot {
 }
 
 export const LEO_ECHO_COOLDOWN_MS = 480;
-export const LEO_DESK_ACTIVE_WINDOW_MS = 12000;
-export const LEO_CLASSROOM_ACTIVE_WINDOW_MS = 25000;
-export const LEO_FAST_INTERIM_SETTLE_MS = 75;
-export const LEO_CONNECTOR_INTERIM_SETTLE_MS = 240;
-export const LEO_WAKE_ONLY_SETTLE_MS = 340;
-export const LEO_SPEECH_INTENT_SETTLE_MS = 210;
-export const LEO_FREEZE_IDLE_THRESHOLD_MS = 25000;
-export const LEO_FREEZE_VOICE_THRESHOLD_MS = 1200;
+export const LEO_DESK_ACTIVE_WINDOW_MS = 15000;
+export const LEO_CLASSROOM_ACTIVE_WINDOW_MS = 45000;
+export const LEO_FAST_INTERIM_SETTLE_MS = 65;
+export const LEO_CONNECTOR_INTERIM_SETTLE_MS = 210;
+export const LEO_WAKE_ONLY_SETTLE_MS = 220;
+export const LEO_SPEECH_INTENT_SETTLE_MS = 190;
+export const LEO_FREEZE_IDLE_THRESHOLD_MS = 6500;
+export const LEO_FREEZE_VOICE_THRESHOLD_MS = 750;
+export const LEO_SILENCE_VAD_REFRESH_MS = 22000;
 
 const LEO_PRESET_STORAGE_KEY = 'passport_leo_distance_preset_v2';
 const LEO_RESPONSE_MODE_STORAGE_KEY = 'passport_leo_response_mode_v2';
+const LEO_ALWAYS_LISTEN_STORAGE_KEY = 'passport_leo_always_listen_v1';
 
 export const LEO_GREETING_SCRIPT =
-  'Halo semuanya! Saya Leo, asisten suara lokal untuk presentasi Kelompok 9. Hari ini saya bantu membalik halaman dan merangkum materi kapan pun dibutuhkan. Bilang saja Leo lanjut!';
+  'Halo Pak Ziyadi dan teman-teman semuanya! Saya Leo, asisten suara lokal untuk presentasi Kelompok 9. Hari ini saya bantu membalik halaman dan merangkum materi kapan pun dibutuhkan. Bilang saja Leo lanjut!';
 
 export const LEO_WAKE_ACK_SCRIPT = 'Ya, siap! Mau ke mana?';
 
@@ -78,6 +80,14 @@ export function loadLeoResponseMode(): LeoResponseMode {
 
 export function saveLeoResponseMode(mode: LeoResponseMode): void {
   writeSafeStorage(LEO_RESPONSE_MODE_STORAGE_KEY, mode);
+}
+
+export function loadLeoAlwaysListen(): boolean {
+  return readSafeStorage(LEO_ALWAYS_LISTEN_STORAGE_KEY) === '1';
+}
+
+export function saveLeoAlwaysListen(alwaysListen: boolean): void {
+  writeSafeStorage(LEO_ALWAYS_LISTEN_STORAGE_KEY, alwaysListen ? '1' : '0');
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -232,6 +242,7 @@ function splitWords(text: string): string[] {
 export interface LeoEngineCallbacks {
   onStatusChange: (status: LeoStatus) => void;
   onTranscript: (text: string, isFinal: boolean) => void;
+  onRawHeard?: (text: string) => void;
   onIntents: (intents: ParsedPresentationIntent[]) => void;
   onError: (msg: string) => void;
   onActiveWindowExpired?: () => void;
@@ -252,6 +263,8 @@ export interface LeoPresentationController {
   submitTextCommand: (text: string) => void;
   setDistancePreset: (preset: LeoDistancePreset) => void;
   getDistancePreset: () => LeoDistancePreset;
+  setAlwaysListen: (always: boolean) => void;
+  getAlwaysListen: () => boolean;
   setMicDevice: (deviceId: string) => Promise<boolean>;
   getSelectedMicDeviceId: () => string;
   subscribeMicSignal: (listener: (snapshot: MicSignalSnapshot) => void) => () => void;
@@ -272,17 +285,29 @@ export function createLeoPresentationController(
   let activeWindowUntilMs = 0;
   let activeWindowTotalMs = LEO_CLASSROOM_ACTIVE_WINDOW_MS;
   let distancePreset: LeoDistancePreset = loadLeoDistancePreset();
+  let alwaysListen: boolean = loadLeoAlwaysListen();
   let selectedMicDeviceId = loadSelectedMicDeviceId();
 
-  // Streaming cursor state (keeps SpeechRecognition alive across consecutive commands!)
-  let consumedResultIndex = 0;
-  let consumedWordCount = 0;
+  // Collapse-safe flat-stream cursor state:
+  // `finalizedCursorIdx` ONLY advances over `isFinal === true` slots so Chrome collapsing
+  // multiple interim slots (e.g. "buka" + "ringkasan" -> "buka ringkasan") can NEVER swallow the next command!
+  let finalizedCursorIdx = 0;
+  let consumedPrefixWords: string[] = [];
   let lastDispatchedSignature = '';
+  let lastDispatchedIntentType = '';
   let lastDispatchedAtMs = 0;
 
-  // Watchdog state
+  // Non-starving interim settle tracking (prevents room echo from pushing settleTimer back forever!)
+  let pendingIntentKey = '';
+  let pendingIntentFirstSeenMs = 0;
+
+  // Watchdog & hardware-conflict resilience state
   let lastRecActivityAtMs = Date.now();
+  let lastResultAtMs = Date.now();
   let lastWatchdogRestartAtMs = 0;
+  let micMonitorBlockedByHardware = false;
+  let audioCaptureRetryCount = 0;
+  let micMonitorDelayTimer: number | null = null;
 
   let restartTimer: number | null = null;
   let settleTimer: number | null = null;
@@ -356,8 +381,81 @@ export function createLeoPresentationController(
   };
 
   const resetStreamCursor = () => {
-    consumedResultIndex = 0;
-    consumedWordCount = 0;
+    finalizedCursorIdx = 0;
+    consumedPrefixWords = [];
+    pendingIntentKey = '';
+    pendingIntentFirstSeenMs = 0;
+  };
+
+  const normalizeWord = (w: string): string => w.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  const isSimilarNormWord = (a: string, b: string): boolean => {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (a.length >= 3 && b.length >= 3) {
+      if (a.startsWith(b) || b.startsWith(a)) return true;
+      if (a.length >= 4 && b.length >= 4 && Math.abs(a.length - b.length) <= 2 && a.slice(0, 3) === b.slice(0, 3)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /**
+   * Computes how many leading words of `streamNorm` match `consumed` (already-executed interim words).
+   * Resilient to Chrome prepending 1-2 words (e.g. "buka ringkasan" -> "leo buka ringkasan") or slight word tweaks,
+   * AND returns 0 (never blindly slicing!) when a brand-new utterance arrives (e.g. "next").
+   */
+  const computeConsumedWordCount = (streamNorm: string[], consumed: string[]): number => {
+    const cLen = consumed.length;
+    if (cLen === 0 || streamNorm.length === 0) return 0;
+
+    // 1. Direct & +1/+2 prepended-word prefix alignment
+    const maxOffset = Math.min(2, Math.max(0, streamNorm.length - cLen));
+    for (let offset = 0; offset <= maxOffset; offset++) {
+      if (offset + cLen > streamNorm.length) break;
+      let matches = 0;
+      for (let k = 0; k < cLen; k++) {
+        if (isSimilarNormWord(streamNorm[offset + k], consumed[k])) {
+          matches += 1;
+        }
+      }
+      if (offset === 0) {
+        if (matches >= Math.ceil(cLen * 0.6)) {
+          return cLen;
+        }
+      } else {
+        const lastMatches = isSimilarNormWord(
+          streamNorm[offset + cLen - 1],
+          consumed[cLen - 1]
+        );
+        if (lastMatches && matches >= Math.ceil(cLen * 0.8)) {
+          return offset + cLen;
+        }
+      }
+    }
+
+    // 2. Tail-anchor fallback if Chrome dropped 1-2 earlier words from a long interim buffer
+    const tailLen = Math.min(2, cLen);
+    if (streamNorm.length >= tailLen) {
+      const tail = consumed.slice(-tailLen);
+      const maxStart = Math.min(streamNorm.length - tailLen, cLen);
+      for (let start = maxStart; start >= 0; start--) {
+        let allMatched = true;
+        for (let k = 0; k < tailLen; k++) {
+          if (!isSimilarNormWord(streamNorm[start + k], tail[k])) {
+            allMatched = false;
+            break;
+          }
+        }
+        if (allMatched) {
+          return start + tailLen;
+        }
+      }
+    }
+
+    // 3. No match at all -> brand-new phrase (NEVER blindly swallow new words!)
+    return 0;
   };
 
   const setActiveWindow = (durationMs = getPresetActiveWindowMs()) => {
@@ -374,7 +472,7 @@ export function createLeoPresentationController(
       activeWindowTimer = null;
       stopCountdownTicker();
       emitActiveWindowSnapshot();
-      if (!disposed && enabled && !speaking && !isActiveWindowOpen()) {
+      if (!disposed && enabled && !speaking && !isActiveWindowOpen() && !alwaysListen) {
         callbacks.onStatusChange('standby');
         callbacks.onActiveWindowExpired?.();
       }
@@ -390,9 +488,15 @@ export function createLeoPresentationController(
       window.clearTimeout(settleTimer);
       settleTimer = null;
     }
+    pendingIntentKey = '';
+    pendingIntentFirstSeenMs = 0;
     if (activeWindowTimer !== null) {
       window.clearTimeout(activeWindowTimer);
       activeWindowTimer = null;
+    }
+    if (micMonitorDelayTimer !== null) {
+      window.clearTimeout(micMonitorDelayTimer);
+      micMonitorDelayTimer = null;
     }
     stopCountdownTicker();
   };
@@ -439,29 +543,61 @@ export function createLeoPresentationController(
     }, delayMs);
   };
 
+  const scheduleMicMonitorStart = (delayMs = 260) => {
+    if (disposed || !enabled || micMonitorBlockedByHardware) return;
+    if (micMonitor.getSnapshot().active) return;
+    if (micMonitorDelayTimer !== null) {
+      window.clearTimeout(micMonitorDelayTimer);
+    }
+    micMonitorDelayTimer = window.setTimeout(() => {
+      micMonitorDelayTimer = null;
+      if (!disposed && enabled && !micMonitorBlockedByHardware && !micMonitor.getSnapshot().active) {
+        void micMonitor.start(selectedMicDeviceId || undefined, distancePreset === 'classroom_far');
+      }
+    }, delayMs);
+  };
+
   const startWatchdog = () => {
     stopWatchdog();
     watchdogTimer = window.setInterval(() => {
       if (disposed || !enabled || speaking) return;
       const now = Date.now();
-      const idleMs = now - lastRecActivityAtMs;
+      const idleResultMs = now - lastResultAtMs;
+      const idleAnyMs = now - lastRecActivityAtMs;
       const voiceSustainedMs = micMonitor.getVoiceSustainedMs();
 
-      // Chrome webkitSpeechRecognition silent-freeze detection:
-      // No recognition callbacks for >25s while real human voice is sustained >1.2s above noise floor!
+      // 1. Fast anti-deafness recovery: presenter is speaking clearly (>750ms) but Chrome emitted no onresult for >6.5s!
       if (
-        idleMs > LEO_FREEZE_IDLE_THRESHOLD_MS &&
+        idleResultMs > LEO_FREEZE_IDLE_THRESHOLD_MS &&
         voiceSustainedMs >= LEO_FREEZE_VOICE_THRESHOLD_MS &&
-        now - lastWatchdogRestartAtMs > 8000
+        now - lastWatchdogRestartAtMs > 5500
       ) {
         lastWatchdogRestartAtMs = now;
         lastRecActivityAtMs = now;
+        lastResultAtMs = now;
         stopRecSafe();
         resetStreamCursor();
-        scheduleRestart(120);
+        scheduleRestart(80);
         callbacks.onWatchdogRecovered?.();
+        return;
       }
-    }, 1500);
+
+      // 2. Proactive silence VAD refresh: after 22s of total silence, recycle Chrome STT cleanly
+      // so Chrome's internal noise gate never adapts deaf to softer far-field voices!
+      if (
+        idleAnyMs > LEO_SILENCE_VAD_REFRESH_MS &&
+        voiceSustainedMs === 0 &&
+        settleTimer === null &&
+        now - lastWatchdogRestartAtMs > 18000
+      ) {
+        lastWatchdogRestartAtMs = now;
+        lastRecActivityAtMs = now;
+        lastResultAtMs = now;
+        stopRecSafe();
+        resetStreamCursor();
+        scheduleRestart(90);
+      }
+    }, 1200);
   };
 
   const dispatchIntentsDeduped = (
@@ -479,18 +615,26 @@ export function createLeoPresentationController(
       .join('|');
     const signature = `${slotKey}::${intentKey}`;
 
-    // Same streaming slot duplicate -> block within 1400ms; different slot (e.g., "lanjut ... lanjut") -> allow after 220ms!
+    // Guard against interim bounce firing toggle_flap twice while still allowing quick open->close with "ringkasan"
+    if (
+      primary.type === 'toggle_flap' &&
+      lastDispatchedIntentType === 'toggle_flap' &&
+      now - lastDispatchedAtMs < 650
+    ) {
+      return;
+    }
+
     if (signature === lastDispatchedSignature && now - lastDispatchedAtMs < 1400) {
       return;
     }
-    if (now - lastDispatchedAtMs < 200 && intentKey === lastDispatchedSignature.split('::')[1]) {
+    if (now - lastDispatchedAtMs < 220 && intentKey === lastDispatchedSignature.split('::')[1]) {
       return;
     }
 
     lastDispatchedSignature = signature;
+    lastDispatchedIntentType = primary.type;
     lastDispatchedAtMs = now;
 
-    // Extend active listening window smoothly after any valid command so presenter stays hands-free
     if (primary.type !== 'close_book') {
       setActiveWindow(getPresetActiveWindowMs());
     }
@@ -529,9 +673,13 @@ export function createLeoPresentationController(
 
     rec.onstart = () => {
       markActivity();
+      lastResultAtMs = Date.now();
       consecutiveErrors = 0;
+      audioCaptureRetryCount = 0;
       if (!speaking && enabled) {
-        callbacks.onStatusChange(isActiveWindowOpen() ? 'listening' : 'standby');
+        callbacks.onStatusChange(alwaysListen || isActiveWindowOpen() ? 'listening' : 'standby');
+        // Stagger Web Audio monitor start AFTER SpeechRecognition successfully owns the mic
+        scheduleMicMonitorStart(280);
       }
     };
 
@@ -541,73 +689,133 @@ export function createLeoPresentationController(
 
     rec.onresult = (ev) => {
       markActivity();
+      lastResultAtMs = Date.now();
       if (speaking || Date.now() < echoBlockedUntilMs) return;
 
-      const startIdx = Math.max(ev.resultIndex, consumedResultIndex);
-      if (startIdx >= ev.results.length) return;
-
-      // Reset word cursor whenever recognition moves into a brand-new result chunk
-      if (startIdx > consumedResultIndex) {
-        consumedResultIndex = startIdx;
-        consumedWordCount = 0;
+      // Clamp finalizedCursorIdx if Chrome collapsed/reset its results array
+      if (finalizedCursorIdx > ev.results.length) {
+        finalizedCursorIdx = ev.results.length;
+        consumedPrefixWords = [];
       }
 
-      let isFinal = true;
+      // Build primary (alt 0) chunks from finalizedCursorIdx..end
+      const primaryChunks: Array<{
+        idx: number;
+        isFinal: boolean;
+        rawWords: string[];
+        normWords: string[];
+      }> = [];
+      const allPrimaryNorm: string[] = [];
       let maxAltCount = 1;
-      for (let i = startIdx; i < ev.results.length; i++) {
+
+      for (let i = finalizedCursorIdx; i < ev.results.length; i++) {
         const res = ev.results[i];
-        if (!res.isFinal) isFinal = false;
         if (res.length > maxAltCount) {
           maxAltCount = Math.min(MAX_VOICE_STT_ALTERNATIVES, res.length);
         }
+        const rawChunk = (res[0]?.transcript || '').trim();
+        const rawWords = splitWords(rawChunk);
+        const normWords = rawWords.map(normalizeWord).filter(Boolean);
+        primaryChunks.push({ idx: i, isFinal: res.isFinal, rawWords, normWords });
+        for (const nw of normWords) allPrimaryNorm.push(nw);
       }
 
-      // Build unconsumed delta candidates by slicing off already-executed leading words from consumedResultIndex
+      // Compute how many leading words were already executed inside the active utterance
+      let consumedCount = computeConsumedWordCount(allPrimaryNorm, consumedPrefixWords);
+      if (consumedPrefixWords.length > 0 && consumedCount === 0) {
+        // Stale prefix no longer matches the active buffer -> clear immediately so new commands execute!
+        consumedPrefixWords = [];
+      }
+
+      // Retire any LEADING isFinal results that are completely covered by consumedCount
+      while (
+        primaryChunks.length > 0 &&
+        primaryChunks[0].isFinal &&
+        primaryChunks[0].normWords.length <= consumedCount
+      ) {
+        const retired = primaryChunks.shift()!;
+        finalizedCursorIdx = retired.idx + 1;
+        const retiredLen = retired.normWords.length;
+        consumedCount -= retiredLen;
+        if (retiredLen > 0) {
+          consumedPrefixWords = consumedPrefixWords.slice(
+            Math.min(retiredLen, consumedPrefixWords.length)
+          );
+        }
+      }
+
+      if (primaryChunks.length === 0) {
+        if (ev.results.length >= 65 && !speaking && enabled) {
+          stopRecSafe();
+          resetStreamCursor();
+          scheduleRestart(80);
+        }
+        return;
+      }
+
+      const activeCursorIdx = finalizedCursorIdx;
+      const activeResultsLen = ev.results.length;
+      const isFinal = primaryChunks.every((c) => c.isFinal);
+
+      // Rebuild remaining normalized primary words after retiring consumed leading finals
+      const remainingPrimaryNorm: string[] = [];
+      for (const c of primaryChunks) {
+        for (const nw of c.normWords) remainingPrimaryNorm.push(nw);
+      }
+
+      // Build candidate unconsumed transcripts across all STT alternatives
       const candidates: string[] = [];
       const seen = new Set<string>();
-      let primaryRawWordCount = 0;
 
       for (let altIdx = 0; altIdx < maxAltCount; altIdx++) {
-        const parts: string[] = [];
-        for (let i = startIdx; i < ev.results.length; i++) {
-          const res = ev.results[i];
-          const rawChunk = (res[altIdx]?.transcript || res[0]?.transcript || '').trim();
-          if (!rawChunk) continue;
+        const altRawWords: string[] = [];
+        for (const c of primaryChunks) {
+          const res = ev.results[c.idx];
+          const chunk = (res[altIdx]?.transcript || res[0]?.transcript || '').trim();
+          if (!chunk) continue;
+          const words = splitWords(chunk);
+          for (const w of words) altRawWords.push(w);
+        }
 
-          if (i === consumedResultIndex && consumedWordCount > 0) {
-            const words = splitWords(rawChunk);
-            if (altIdx === 0) primaryRawWordCount = words.length;
-            if (words.length <= consumedWordCount) {
-              continue;
-            }
-            parts.push(words.slice(consumedWordCount).join(' '));
+        if (altRawWords.length === 0) continue;
+
+        let sliceIdx = 0;
+        if (consumedCount > 0) {
+          if (altIdx === 0) {
+            sliceIdx = consumedCount;
           } else {
-            if (altIdx === 0 && i === startIdx) {
-              primaryRawWordCount = splitWords(rawChunk).length;
-            }
-            parts.push(rawChunk);
+            const altNorm = altRawWords.map(normalizeWord).filter(Boolean);
+            const altMatch = computeConsumedWordCount(altNorm, consumedPrefixWords);
+            // Never allow altIdx > 0 to re-emit already-consumed prefix words
+            sliceIdx = Math.max(consumedCount, altMatch);
           }
         }
 
-        const joined = parts.join(' ').trim();
+        if (altRawWords.length <= sliceIdx) continue;
+        const joined = altRawWords.slice(sliceIdx).join(' ').trim();
         if (joined && !seen.has(joined.toLowerCase())) {
           seen.add(joined.toLowerCase());
           candidates.push(joined);
         }
       }
 
-      const lastResultIdx = ev.results.length - 1;
-      const lastResultRawWords = splitWords(ev.results[lastResultIdx]?.[0]?.transcript || '').length;
-
       if (candidates.length === 0) {
         if (isFinal) {
-          consumedResultIndex = ev.results.length;
-          consumedWordCount = 0;
+          finalizedCursorIdx = activeResultsLen;
+          consumedPrefixWords = [];
+          if (ev.results.length >= 65 && !speaking && enabled) {
+            stopRecSafe();
+            resetStreamCursor();
+            scheduleRestart(80);
+          }
         }
         return;
       }
 
-      const requireWake = !isActiveWindowOpen();
+      // Always report raw heard phrase to drawer monitor so presenter can see what Chrome hears
+      callbacks.onRawHeard?.(candidates[0]);
+
+      const requireWake = !alwaysListen && !isActiveWindowOpen();
       const allowDirectFarFieldTriggers = distancePreset === 'classroom_far';
       const best = selectBestPresentationAlternative(
         candidates,
@@ -615,15 +823,13 @@ export function createLeoPresentationController(
         allowDirectFarFieldTriggers
       );
 
-      // Show live interim transcript in Active Window so presenter sees Leo hearing them in real time
       if (!best) {
         if (!requireWake) {
           callbacks.onTranscript(candidates[0], isFinal);
         }
         if (isFinal) {
-          consumedResultIndex = ev.results.length;
-          consumedWordCount = 0;
-          // Gently recycle very long sessions during silence to prevent memory accumulation
+          finalizedCursorIdx = activeResultsLen;
+          consumedPrefixWords = [];
           if (ev.results.length >= 65 && !speaking && enabled) {
             stopRecSafe();
             resetStreamCursor();
@@ -636,49 +842,79 @@ export function createLeoPresentationController(
       callbacks.onStatusChange('listening');
       callbacks.onTranscript(best.transcript, isFinal);
 
-      if (settleTimer !== null) {
-        window.clearTimeout(settleTimer);
-        settleTimer = null;
-      }
-
       if (best.intent.type !== 'unknown') {
-        const snapshotLastIdx = lastResultIdx;
-        const snapshotLastWords = lastResultRawWords;
         const snapshotFinal = isFinal;
-        const snapshotSlotKey = `${startIdx}:${consumedWordCount}:${primaryRawWordCount}`;
+        const snapshotCursorIdx = activeCursorIdx;
+        const snapshotResultsLen = activeResultsLen;
+        const snapshotConsumedNorm = remainingPrimaryNorm.slice();
+        const snapshotSlotKey = `${activeCursorIdx}:${consumedCount}:${remainingPrimaryNorm.length}`;
+        const currentPendingKey = `${best.intent.type}:${best.intent.targetSpread ?? ''}:${best.intent.flapAction ?? ''}`;
 
         const execute = () => {
-          settleTimer = null;
-          // Advance streaming cursor WITHOUT restarting SpeechRecognition!
-          if (snapshotFinal) {
-            consumedResultIndex = snapshotLastIdx + 1;
-            consumedWordCount = 0;
-          } else {
-            consumedResultIndex = snapshotLastIdx;
-            consumedWordCount = snapshotLastWords;
+          if (settleTimer !== null) {
+            window.clearTimeout(settleTimer);
+            settleTimer = null;
           }
+          pendingIntentKey = '';
+          pendingIntentFirstSeenMs = 0;
+
+          if (snapshotFinal) {
+            if (finalizedCursorIdx < snapshotResultsLen) {
+              finalizedCursorIdx = snapshotResultsLen;
+              consumedPrefixWords = [];
+            }
+          } else if (finalizedCursorIdx === snapshotCursorIdx) {
+            consumedPrefixWords = snapshotConsumedNorm;
+          }
+
           dispatchIntentsDeduped(best.intents, best.transcript, snapshotSlotKey);
         };
 
         if (isFinal) {
           execute();
         } else {
-          let settleMs: number;
+          let targetSettleMs: number;
           if (best.intent.type === 'wake_ack') {
-            settleMs = LEO_WAKE_ONLY_SETTLE_MS; // 340ms to catch one-breath "Leo... next"
+            targetSettleMs = LEO_WAKE_ONLY_SETTLE_MS;
           } else if (endsWithPendingConnector(best.transcript)) {
-            settleMs = LEO_CONNECTOR_INTERIM_SETTLE_MS; // 240ms when waiting for chained clause
+            targetSettleMs = LEO_CONNECTOR_INTERIM_SETTLE_MS;
           } else if (best.intent.isFastExecutable) {
-            settleMs = LEO_FAST_INTERIM_SETTLE_MS; // 75ms ultra-fast execution!
+            targetSettleMs = LEO_FAST_INTERIM_SETTLE_MS;
           } else {
-            settleMs = LEO_SPEECH_INTENT_SETTLE_MS; // 210ms for questions / explain
+            targetSettleMs = LEO_SPEECH_INTENT_SETTLE_MS;
           }
-          settleTimer = window.setTimeout(execute, settleMs);
+
+          const now = Date.now();
+          if (currentPendingKey !== pendingIntentKey) {
+            pendingIntentKey = currentPendingKey;
+            pendingIntentFirstSeenMs = now;
+          }
+
+          // Non-starving settle delay: repeated interim echoes for the same intent NEVER delay execution past targetSettleMs!
+          const elapsed = now - pendingIntentFirstSeenMs;
+          const remainingMs = Math.max(0, targetSettleMs - elapsed);
+
+          if (settleTimer !== null) {
+            window.clearTimeout(settleTimer);
+            settleTimer = null;
+          }
+
+          if (remainingMs === 0) {
+            execute();
+          } else {
+            settleTimer = window.setTimeout(execute, remainingMs);
+          }
         }
       } else if (isFinal) {
-        consumedResultIndex = ev.results.length;
-        consumedWordCount = 0;
-        if (!speaking && enabled && !isActiveWindowOpen()) {
+        if (settleTimer !== null) {
+          window.clearTimeout(settleTimer);
+          settleTimer = null;
+        }
+        pendingIntentKey = '';
+        pendingIntentFirstSeenMs = 0;
+        finalizedCursorIdx = activeResultsLen;
+        consumedPrefixWords = [];
+        if (!speaking && enabled && !alwaysListen && !isActiveWindowOpen()) {
           callbacks.onStatusChange('standby');
         }
       }
@@ -694,11 +930,24 @@ export function createLeoPresentationController(
         micMonitor.stop();
         callbacks.onStatusChange('error');
         callbacks.onError(
-          'Izin mikrofon ditolak browser. Klik ikon gembok di address bar lalu Allow Microphone.'
+          'Izin mikrofon diblokir browser/iframe. Buka app di tab baru atau izinkan Microphone di ikon gembok address bar.'
         );
         return;
       }
       if (code === 'audio-capture') {
+        // Auto-recover from exclusive Windows/Bluetooth mic lock between getUserMedia & SpeechRecognition!
+        if (audioCaptureRetryCount < 2) {
+          audioCaptureRetryCount += 1;
+          micMonitorBlockedByHardware = true;
+          if (micMonitorDelayTimer !== null) {
+            window.clearTimeout(micMonitorDelayTimer);
+            micMonitorDelayTimer = null;
+          }
+          micMonitor.stop();
+          stopRecSafe();
+          scheduleRestart(240);
+          return;
+        }
         enabled = false;
         clearTimers();
         stopWatchdog();
@@ -706,7 +955,7 @@ export function createLeoPresentationController(
         micMonitor.stop();
         callbacks.onStatusChange('error');
         callbacks.onError(
-          'Mikrofon tidak terdeteksi. Cek perangkat mic sistem atau pilih mic di panel Leo.'
+          'Mikrofon sedang dipakai aplikasi lain atau tidak terdeteksi. Cek mic sistem atau klik lagi tombol Leo.'
         );
         return;
       }
@@ -747,10 +996,13 @@ export function createLeoPresentationController(
       if (disposed) return;
       enabled = true;
       consecutiveErrors = 0;
+      audioCaptureRetryCount = 0;
+      micMonitorBlockedByHardware = false;
       lastRecActivityAtMs = Date.now();
+      lastResultAtMs = Date.now();
 
-      // Start far-field Web Audio pre-warmer & live signal monitor asynchronously (never blocks SpeechRecognition!)
-      void micMonitor.start(selectedMicDeviceId || undefined);
+      // Synchronously unlock AudioContext inside user gesture before SpeechRecognition / getUserMedia start
+      micMonitor.primeAudioContext();
       startWatchdog();
 
       setActiveWindow(getPresetActiveWindowMs());
@@ -808,6 +1060,8 @@ export function createLeoPresentationController(
       if (wasEnabled && enabled) {
         if (reopenActiveAfter) {
           setActiveWindow(getPresetActiveWindowMs() + cooldownMs);
+        } else if (alwaysListen) {
+          callbacks.onStatusChange('listening');
         } else {
           callbacks.onStatusChange('standby');
         }
@@ -848,6 +1102,7 @@ export function createLeoPresentationController(
     setDistancePreset(preset: LeoDistancePreset) {
       distancePreset = preset;
       saveLeoDistancePreset(preset);
+      void micMonitor.setFarFieldRaw(preset === 'classroom_far');
       if (enabled && !speaking && isActiveWindowOpen()) {
         setActiveWindow(getPresetActiveWindowMs());
       }
@@ -855,6 +1110,22 @@ export function createLeoPresentationController(
 
     getDistancePreset() {
       return distancePreset;
+    },
+
+    setAlwaysListen(always: boolean) {
+      alwaysListen = always;
+      saveLeoAlwaysListen(always);
+      if (enabled && !speaking) {
+        if (always) {
+          callbacks.onStatusChange('listening');
+        } else if (!isActiveWindowOpen()) {
+          callbacks.onStatusChange('standby');
+        }
+      }
+    },
+
+    getAlwaysListen() {
+      return alwaysListen;
     },
 
     async setMicDevice(deviceId: string) {

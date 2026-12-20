@@ -24,6 +24,7 @@ export const PRESENTATION_META = {
   subtitle:
     'Memahami bagaimana organisasi beradaptasi dengan situasi baru, kenapa orang sering menolak perubahan, dan bagaimana menjaga kesehatan mental di tengah tekanan kerja.',
   course: 'Perubahan Organisasi & Manajemen Stres',
+  lecturer: 'Pak Ziyadi',
 };
 
 /**

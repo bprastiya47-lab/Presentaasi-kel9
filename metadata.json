@@ -1,0 +1,7 @@
+{
+  "name": "Perubahan Organisasi & Manajemen Stres | Kelompok 9",
+  "description": "Presentasi paspor 3D interaktif Perubahan Organisasi & Manajemen Stres dengan asisten suara far-field Leo AI.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}

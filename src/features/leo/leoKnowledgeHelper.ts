@@ -17,6 +17,22 @@ export interface TopicAnswerResult {
 }
 
 /**
+ * Dedicated warm live-stage introduction script for introducing every group member by name,
+ * dynamically synchronized with `GROUP_MEMBERS` in `presentationData.ts`.
+ */
+export function getGroupIntroductionScript(): string {
+  const ordinals = ['pertama', 'kedua', 'ketiga', 'keempat', 'kelima', 'keenam', 'ketujuh'];
+  const total = GROUP_MEMBERS.length;
+  const membersIntro = GROUP_MEMBERS.map((member, idx) => {
+    const ord = ordinals[idx] ?? `ke-${idx + 1}`;
+    const prefix = idx === total - 1 && total > 1 ? `dan yang ${ord}` : ord;
+    return `${prefix}, ${member.nama}`;
+  }).join('; ');
+
+  return `Halo ${PRESENTATION_META.lecturer} dan teman-teman semuanya! Perkenalkan, inilah ${total} anggota dari ${PRESENTATION_META.groupLabel} yang akan membawakan materi ${PRESENTATION_META.title}. ${membersIntro}. Semuanya sudah siap memaparkan materi hari ini, silakan lanjut!`;
+}
+
+/**
  * Generates a concise 2–3 sentence summary for the currently active spread (0..8),
  * grounded directly in `presentationData.ts`.
  */
@@ -71,7 +87,7 @@ export function getSpreadSummaryScript(spreadIndex: number): string {
 
     case 8:
     default:
-      return `Kita sudah berada di halaman penutup presentasi ${PRESENTATION_META.groupLabel}. Terima kasih atas perhatian semuanya, sekarang sesi tanya jawab dibuka.`;
+      return `Kita sudah berada di halaman penutup presentasi ${PRESENTATION_META.groupLabel}. Terima kasih banyak kepada ${PRESENTATION_META.lecturer} dan teman-teman atas perhatiannya, sekarang sesi tanya jawab dibuka.`;
   }
 }
 

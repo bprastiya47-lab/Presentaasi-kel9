@@ -13,6 +13,7 @@ export type PresentationIntentType =
   | 'toggle_flap'
   | 'close_book'
   | 'greet_audience'
+  | 'introduce_group'
   | 'explain_current'
   | 'ask_topic'
   | 'stop_speaking'
@@ -40,7 +41,7 @@ export interface ParseIntentOptions {
   allowDirectFarFieldTriggers?: boolean;
 }
 
-export const MAX_VOICE_STT_ALTERNATIVES = 5;
+export const MAX_VOICE_STT_ALTERNATIVES = 8;
 
 // ============================================================================
 // 1. LIGHTWEIGHT LEVENSHTEIN FUZZY MATCHER (FAR-FIELD 5–10M PHONETIC RESILIENCE)
@@ -143,6 +144,12 @@ const EXACT_WAKE_PHONETIC_SET = new Set([
   'liu',
   'lelo',
   'leow',
+  'leoo',
+  'liou',
+  'leong',
+  'leot',
+  'leos',
+  'lewa',
   'cleo',
   'rio',
   'riyo',
@@ -162,11 +169,32 @@ const EXACT_WAKE_PHONETIC_SET = new Set([
   'bio',
   'mio',
   'zio',
+  'kio',
+  'gio',
+  'dio',
+  'fio',
+  'pio',
+  'sio',
+  'vio',
+  'wio',
+  'yio',
   'reno',
   'belo',
   'gelo',
   'leho',
   'helo',
+  'dewo',
+  'rewo',
+  'tewo',
+  'fleo',
+  'pleo',
+  'bleo',
+  'aleo',
+  'oleo',
+  'ileo',
+  'eleo',
+  'nero',
+  'vero',
 ]);
 
 // Merged greetings + Leo
@@ -349,6 +377,7 @@ const EXPLICIT_COMMAND_FOLLOWERS = new Set([
   'perkecil',
   'normal',
   'flap',
+  'ringkasan',
   'diam',
   'stop',
   'cukup',
@@ -505,8 +534,8 @@ export function extractCommandAfterWake(raw: string): {
     }
   }
 
-  // 2. Scan tokens for exact, greeting-merged, or fuzzy wake word
-  for (let i = 0; i < cleanTokens.length; i++) {
+  // 2. Scan RIGHT-TO-LEFT so the most recent "Leo" call in a long continuous buffer always wins!
+  for (let i = cleanTokens.length - 1; i >= 0; i--) {
     const prev = i > 0 ? cleanTokens[i - 1] : undefined;
     const next = i + 1 < cleanTokens.length ? cleanTokens[i + 1] : undefined;
     const matchKind = isTokenWakeMatch(cleanTokens[i], next, prev);
@@ -516,17 +545,16 @@ export function extractCommandAfterWake(raw: string): {
       const afterTokens = rawTokens.slice(i + 1);
       const beforeClean = cleanTokens.slice(0, i);
 
-      // Determine whether everything before the wake word is purely greeting/filler
       const beforeOnlyFillers = beforeClean.every((t) => WAKE_FILLER_WORDS.has(t));
       const hadGreetingBefore =
         matchKind === 'greeting_merged' ||
-        beforeClean.some((t) =>
-          ['halo', 'hallo', 'helo', 'hello', 'hey', 'hei', 'hai', 'hi'].includes(t)
-        );
+        (beforeOnlyFillers &&
+          beforeClean.some((t) =>
+            ['halo', 'hallo', 'helo', 'hello', 'hey', 'hei', 'hai', 'hi'].includes(t)
+          ));
 
       if (afterTokens.length === 0) {
         if (beforeOnlyFillers) {
-          // "Halo Leo" / "Hai Leo" -> greeting (unless just "Oke Leo" / "Bang Leo" / "Leo" -> wake_ack)
           if (hadGreetingBefore && cleanTokens[i] !== 'helo') {
             return {
               hadWakeWord: true,
@@ -542,12 +570,28 @@ export function extractCommandAfterWake(raw: string): {
             isStandaloneGreeting: false,
           };
         }
-        // Command placed before wake word, e.g., "cukup Leo", "lanjut Leo", "stop Leo"
-        const beforeStr = beforeTokens.join(' ').replace(/[,:\s]+$/g, '').trim();
+
+        // Check if the immediate 1-2 words before "Leo" are a trailing command (e.g., "cukup Leo", "lanjut Leo", "stop Leo")
+        const trailingTailClean = beforeClean.slice(-2);
+        const trailingTailRaw = beforeTokens.slice(-2).join(' ').replace(/[,:\s]+$/g, '').trim();
+        const isTrailingShortCommand =
+          trailingTailClean.some((t) => EXPLICIT_COMMAND_FOLLOWERS.has(t)) &&
+          beforeTokens.length <= 3;
+
+        if (isTrailingShortCommand) {
+          return {
+            hadWakeWord: true,
+            cleaned: trailingTailRaw,
+            isStandaloneLeoOnly: false,
+            isStandaloneGreeting: false,
+          };
+        }
+
+        // Presenter finished explaining something and called "Leo!" at the end -> pure wake call!
         return {
           hadWakeWord: true,
-          cleaned: beforeStr,
-          isStandaloneLeoOnly: !beforeStr,
+          cleaned: '',
+          isStandaloneLeoOnly: true,
           isStandaloneGreeting: false,
         };
       }
@@ -578,8 +622,21 @@ function matchDirectFarFieldTrigger(raw: string): ParsedPresentationIntent | nul
   const cmd = raw.toLowerCase().replace(/[?!.,]+$/g, '').trim();
   const language: VoiceCommandLanguage = 'id-ID';
 
+  if (/\b(stop\s+bicara|berhenti\s+bicara|diam\s+dulu)\b/i.test(cmd)) {
+    return {
+      type: 'stop_speaking',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: cmd,
+      hadWakeWord: false,
+      targetLabel: 'Stop Suara',
+      isDirectTrigger: true,
+      isFastExecutable: true,
+    };
+  }
+
   if (
-    /\b(slide\s+(selanjutnya|berikutnya)|halaman\s+(selanjutnya|berikutnya)|pindah\s+slide|geser\s+halaman|lanjut\s+slide)\b/i.test(
+    /\b(slide\s+(selanjutnya|berikutnya)|halaman\s+(selanjutnya|berikutnya)|pindah\s+slide|geser\s+halaman|lanjut\s+slide|ganti\s+slide|next\s+slide)\b/i.test(
       cmd
     )
   ) {
@@ -595,7 +652,11 @@ function matchDirectFarFieldTrigger(raw: string): ParsedPresentationIntent | nul
     };
   }
 
-  if (/\b(slide\s+sebelumnya|halaman\s+sebelumnya|balik\s+slide|kembali\s+slide)\b/i.test(cmd)) {
+  if (
+    /\b(slide\s+sebelumnya|halaman\s+sebelumnya|balik\s+slide|kembali\s+slide|prev\s+slide)\b/i.test(
+      cmd
+    )
+  ) {
     return {
       type: 'prev',
       language,
@@ -608,7 +669,35 @@ function matchDirectFarFieldTrigger(raw: string): ParsedPresentationIntent | nul
     };
   }
 
-  if (/\b(fokus\s+halaman\s+kiri|zoom\s+(halaman\s+)?kiri)\b/i.test(cmd)) {
+  if (/\b(buka\s+(buku|presentasi|paspor)|mulai\s+presentasi)\b/i.test(cmd)) {
+    return {
+      type: 'open_book',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: cmd,
+      hadWakeWord: false,
+      targetSpread: 1,
+      targetLabel: 'Buka Presentasi',
+      isDirectTrigger: true,
+      isFastExecutable: true,
+    };
+  }
+
+  if (/\b(tutup\s+(buku|presentasi|paspor))\b/i.test(cmd)) {
+    return {
+      type: 'close_book',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: cmd,
+      hadWakeWord: false,
+      targetSpread: 8,
+      targetLabel: 'Penutup',
+      isDirectTrigger: true,
+      isFastExecutable: false,
+    };
+  }
+
+  if (/\b(fokus\s+(halaman\s+)?kiri|zoom\s+(halaman\s+)?kiri)\b/i.test(cmd)) {
     return {
       type: 'focus_left',
       language,
@@ -621,7 +710,7 @@ function matchDirectFarFieldTrigger(raw: string): ParsedPresentationIntent | nul
     };
   }
 
-  if (/\b(fokus\s+halaman\s+kanan|zoom\s+(halaman\s+)?kanan)\b/i.test(cmd)) {
+  if (/\b(fokus\s+(halaman\s+)?kanan|zoom\s+(halaman\s+)?kanan)\b/i.test(cmd)) {
     return {
       type: 'focus_right',
       language,
@@ -634,7 +723,7 @@ function matchDirectFarFieldTrigger(raw: string): ParsedPresentationIntent | nul
     };
   }
 
-  if (/\b(tampilan\s+normal|keluar\s+zoom|keluar\s+fokus)\b/i.test(cmd)) {
+  if (/\b(tampilan\s+normal|mode\s+normal|keluar\s+zoom|keluar\s+fokus|kembali\s+normal)\b/i.test(cmd)) {
     return {
       type: 'normal_view',
       language,
@@ -647,19 +736,99 @@ function matchDirectFarFieldTrigger(raw: string): ParsedPresentationIntent | nul
     };
   }
 
-  if (/\b(buka\s+kartu\s+lipat|tutup\s+kartu\s+lipat|buka\s+flap|tutup\s+flap)\b/i.test(cmd)) {
-    const isClose = /\btutup\b/i.test(cmd);
+  if (/\b(mode\s+maximize|maximize\s+buku|perbesar\s+(buku|tampilan))\b/i.test(cmd)) {
+    return {
+      type: 'maximize',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: cmd,
+      hadWakeWord: false,
+      targetLabel: 'Mode Maximize',
+      isDirectTrigger: true,
+      isFastExecutable: true,
+    };
+  }
+
+  if (/\b(mode\s+layar\s+penuh|layar\s+penuh)\b/i.test(cmd)) {
+    return {
+      type: 'toggle_fullscreen',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: cmd,
+      hadWakeWord: false,
+      targetLabel: 'Layar Penuh',
+      isDirectTrigger: true,
+      isFastExecutable: true,
+    };
+  }
+
+  if (
+    /\b(((buka|tutup|lihat)\s+)?(kartu\s+lipat|flap|ringkasan(\s+sinyal)?))\b/i.test(cmd)
+  ) {
+    const isClose = /\b(tutup|lipat|close)\b/i.test(cmd);
+    const isOpen = /\b(buka|open|lihat)\b/i.test(cmd);
     return {
       type: 'toggle_flap',
       language,
       rawTranscript: raw,
       cleanedCommand: cmd,
       hadWakeWord: false,
-      flapAction: isClose ? 'close' : 'open',
-      targetLabel: isClose ? 'Tutup Kartu Lipat' : 'Buka Kartu Lipat',
+      flapAction: isClose ? 'close' : isOpen ? 'open' : 'toggle',
+      targetLabel: isClose ? 'Tutup Ringkasan' : isOpen ? 'Buka Ringkasan' : 'Ringkasan',
       isDirectTrigger: true,
       isFastExecutable: true,
     };
+  }
+
+  if (
+    /\b((perkenalkan|kenalkan|kenalin|sebutkan|bacakan|intro|introduction|perkenalan)\s+(nama\s+)?(anggota\s+)?(kelompok|tim)|perkenalkan\s+anggota|kenalin\s+anggota)\b/i.test(
+      cmd
+    )
+  ) {
+    return {
+      type: 'introduce_group',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: cmd,
+      hadWakeWord: false,
+      targetSpread: 1,
+      targetLabel: 'Intro Kelompok',
+      isDirectTrigger: true,
+      isFastExecutable: false,
+    };
+  }
+
+  if (/\b(sapa\s+(audiens|pak\s+ziyadi|teman))\b/i.test(cmd)) {
+    return {
+      type: 'greet_audience',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: cmd,
+      hadWakeWord: false,
+      targetLabel: 'Sapa Audiens',
+      isDirectTrigger: true,
+      isFastExecutable: false,
+    };
+  }
+
+  if (/\b((jelaskan|jelasin|rangkum)\s+(halaman|slide)\s+ini)\b/i.test(cmd)) {
+    return {
+      type: 'explain_current',
+      language,
+      rawTranscript: raw,
+      cleanedCommand: cmd,
+      hadWakeWord: false,
+      targetLabel: 'Rangkum Slide Ini',
+      isDirectTrigger: true,
+      isFastExecutable: false,
+    };
+  }
+
+  if (/\b(ke|pindah\s+ke)\s+(bab\s*(1|satu|2|dua|3|tiga)|kurt\s+lewin|lewin|kesimpulan|penutup|kelompok)\b/i.test(cmd)) {
+    const jumped = classifySingleClause(cmd, raw, false);
+    if (jumped.type === 'goto_spread') {
+      return { ...jumped, isDirectTrigger: true };
+    }
   }
 
   return null;
@@ -750,9 +919,23 @@ function classifySingleClause(
     });
   }
 
-  // 3. Audience greeting / intro ("leo sapa audiens", "leo kenalan")
+  // 2.5 Dedicated Group Members Introduction ("leo perkenalkan kelompok", "leo kenalin anggota", "leo intro kelompok", "leo sebutkan nama kelompok")
   if (
-    /\b(kenalan|perkenalan|perkenalkan|sapa|sapaan|audiens|audience|dosen|intro|siapa kamu|siapa lo|tes suara)\b/i.test(
+    /\b(perkenalkan|kenalkan|kenalin|perkenalan|intro|introduction|sebutkan|bacakan|siapa\s+saja)\b/i.test(
+      cmd
+    ) &&
+    /\b(kelompok|anggota|tim|nama|member|personel)\b/i.test(cmd)
+  ) {
+    return make('introduce_group', {
+      targetSpread: 1,
+      targetLabel: 'Intro Kelompok',
+      isFastExecutable: false,
+    });
+  }
+
+  // 3. Audience greeting / intro ("leo sapa audiens", "leo sapa pak ziyadi", "leo kenalan")
+  if (
+    /\b(kenalan|perkenalan|perkenalkan|sapa|sapaan|audiens|audience|dosen|ziyadi|intro|siapa kamu|siapa lo|tes suara)\b/i.test(
       cmd
     )
   ) {
@@ -809,20 +992,26 @@ function classifySingleClause(
     return make('maximize', { targetLabel: 'Mode Maximize' });
   }
 
-  // 9. Interactive Fold-Out Flap control
-  if (/\b(flap|flep|flepnya|kartu lipat|lipatan|the wall|kartu rahasia|sinyal)\b/i.test(cmd)) {
+  // 9. Interactive Fold-Out Flap / Ringkasan control ("ringkasan" toggles open/close, plus buka/tutup ringkasan)
+  if (
+    /\b(flap|flep|flepnya|kartu lipat|lipatan|the wall|kartu rahasia|ringkasan|ringkasannya|sinyal)\b/i.test(
+      cmd
+    )
+  ) {
     const isClose = /\b(tutup|lipat|close)\b/i.test(cmd);
     const isOpen = /\b(buka|open|lihat)\b/i.test(cmd);
     return make('toggle_flap', {
       flapAction: isClose ? 'close' : isOpen ? 'open' : 'toggle',
-      targetLabel: isClose ? 'Tutup Flap' : 'Buka Flap',
+      targetLabel: isClose ? 'Tutup Ringkasan' : isOpen ? 'Buka Ringkasan' : 'Ringkasan',
     });
   }
 
-  // 10. Close / Ending
+  // 10. Close / Ending (require explicit tutup buku/paspor/presentasi or penutup/selesai so bare "tutup" never hijacks!)
   if (
-    /\b(tutup|selesai|akhir|penutup|terima kasih|finish|close|end)\b/i.test(cmd) &&
-    !/\b(flap|kartu|zoom)\b/i.test(cmd)
+    /\b(tutup\s+(buku|paspor|presentasi|slide)|selesai|akhir|penutup|terima kasih|finish|close\s+book|end\s+presentation)\b/i.test(
+      cmd
+    ) &&
+    !/\b(flap|kartu|zoom|ringkasan|sinyal)\b/i.test(cmd)
   ) {
     return make('close_book', {
       targetSpread: 8,
@@ -880,9 +1069,9 @@ function classifySingleClause(
     return make('open_book', { targetSpread: 1, targetLabel: 'Buka Presentasi' });
   }
 
-  // 13. Next / Forward (including Indonesian far-field phonetic glitches: nek, neks, nex, nexs, lanjot)
+  // 13. Next / Forward (including Indonesian far-field phonetic glitches: nek, neks, nex, nexs, net, nes, lanjot)
   if (
-    /\b(next|nex|nek|neks|nexs|nekt|lanjut|lanjot|lanjutkan|selanjutnya|berikutnya|maju|terus|geser|ganti|pindah slide)\b/i.test(
+    /\b(next|nex|nek|neks|nexs|nekt|nextnya|neksnya|naks|nax|neko|nexo|lanjut|lanjot|lanjutkan|selanjutnya|berikutnya|maju|terus|geser|ganti|pindah slide)\b/i.test(
       cmd
     )
   ) {
@@ -898,10 +1087,13 @@ function classifySingleClause(
     return make('prev', { targetLabel: 'Prev' });
   }
 
-  // 15. Fuzzy single-word rescue for degraded 10m audio ("neks" -> "next", "foku" -> "fokus", "bale" -> "balik")
+  // 15. Fuzzy single-word rescue for degraded 10m audio ("net"/"nes"/"text" -> "next", "bale" -> "balik")
   const tokens = cmd.split(/\s+/).filter(Boolean);
   if (tokens.length <= 2) {
     for (const tok of tokens) {
+      if (tok.length >= 3 && (isFuzzyWordMatch(tok, 'next', 1) || tok === 'teks')) {
+        return make('next', { targetLabel: 'Next' });
+      }
       if (tok.length >= 4 && isFuzzyWordMatch(tok, 'lanjut', 1)) {
         return make('next', { targetLabel: 'Next' });
       }
@@ -1003,7 +1195,22 @@ export function parsePresentationIntentChain(
 
   const clauses = splitMultiCommandClauses(cleaned);
   if (clauses.length <= 1) {
-    return [classifySingleClause(cleaned, raw, hadWakeWord)];
+    const single = classifySingleClause(cleaned, raw, hadWakeWord);
+    // If wake word "Leo" was clearly heard but followed by room echo/filler noise, STILL wake up immediately!
+    if (single.type === 'unknown' && hadWakeWord) {
+      return [
+        {
+          type: 'wake_ack',
+          language,
+          rawTranscript: raw,
+          cleanedCommand: 'leo',
+          hadWakeWord: true,
+          targetLabel: 'Ya, Leo dengar!',
+          isFastExecutable: false,
+        },
+      ];
+    }
+    return [single];
   }
 
   const parsedChain: ParsedPresentationIntent[] = [];
@@ -1015,7 +1222,21 @@ export function parsePresentationIntentChain(
   }
 
   if (parsedChain.length === 0) {
-    return [classifySingleClause(cleaned, raw, hadWakeWord)];
+    const fallback = classifySingleClause(cleaned, raw, hadWakeWord);
+    if (fallback.type === 'unknown' && hadWakeWord) {
+      return [
+        {
+          type: 'wake_ack',
+          language,
+          rawTranscript: raw,
+          cleanedCommand: 'leo',
+          hadWakeWord: true,
+          targetLabel: 'Ya, Leo dengar!',
+          isFastExecutable: false,
+        },
+      ];
+    }
+    return [fallback];
   }
 
   return parsedChain;
@@ -1112,7 +1333,7 @@ export function selectBestPresentationAlternative(
 export function endsWithPendingConnector(transcript: string): boolean {
   const clean = (transcript || '').toLowerCase().trim();
   if (!clean) return false;
-  return /\b(lalu|terus|kemudian|dan|habis|setelah|ke|bab|halaman|slide|spread|fokus|kartu|layar|perbesar|perkecil|apa|tentang|sapa)\s*$/i.test(
+  return /\b(lalu|terus|kemudian|dan|habis|setelah|ke|bab|halaman|slide|spread|fokus|kartu|layar|perbesar|perkecil|apa|tentang|sapa|buka|tutup|lihat)\s*$/i.test(
     clean
   );
 }

@@ -31,6 +31,7 @@ interface LeoPillProps {
   voiceMuted: boolean;
   distancePreset: LeoDistancePreset;
   responseMode: LeoResponseMode;
+  alwaysListen: boolean;
   selectedMicDeviceId: string;
   lastTranscript: string;
   toastLabel: string;
@@ -42,14 +43,16 @@ interface LeoPillProps {
   onToggleVoiceMute: () => void;
   onChangeDistancePreset: (preset: LeoDistancePreset) => void;
   onChangeResponseMode: (mode: LeoResponseMode) => void;
+  onToggleAlwaysListen: () => void;
   onSelectMicDevice: (deviceId: string) => void;
   onSubmitCommand: (cmd: string) => void;
   onGreetAudience: () => void;
 }
 
 const QUICK_COMMANDS = [
+  { label: 'Intro Kelompok', cmd: 'leo perkenalkan kelompok', accent: true },
   { label: 'Rangkum Slide', cmd: 'leo jelaskan halaman ini', accent: true },
-  { label: 'Buka Flap', cmd: 'leo buka flap', accent: false },
+  { label: 'Ringkasan', cmd: 'leo ringkasan', accent: false },
   { label: 'Sapa', cmd: 'leo sapa audiens', accent: false },
   { label: 'Buka', cmd: 'leo buka', accent: false },
   { label: 'Next', cmd: 'leo next', accent: false },
@@ -65,7 +68,7 @@ const QUICK_COMMANDS = [
 const INITIAL_ACTIVE_WINDOW: ActiveWindowSnapshot = {
   active: false,
   remainingMs: 0,
-  totalMs: 25000,
+  totalMs: 45000,
   progress: 0,
 };
 
@@ -78,6 +81,7 @@ export const LeoPill: React.FC<LeoPillProps> = ({
   voiceMuted,
   distancePreset,
   responseMode,
+  alwaysListen,
   selectedMicDeviceId,
   lastTranscript,
   toastLabel,
@@ -89,6 +93,7 @@ export const LeoPill: React.FC<LeoPillProps> = ({
   onToggleVoiceMute,
   onChangeDistancePreset,
   onChangeResponseMode,
+  onToggleAlwaysListen,
   onSelectMicDevice,
   onSubmitCommand,
   onGreetAudience,
@@ -157,17 +162,19 @@ export const LeoPill: React.FC<LeoPillProps> = ({
         : 'bg-zinc-700/40 text-zinc-400 border-white/10';
 
   const statusPillLabel =
-    status === 'listening'
-      ? 'MENDENGAR...'
-      : status === 'speaking'
-        ? 'BICARA'
-        : status === 'standby'
-          ? distancePreset === 'classroom_far'
-            ? 'SIAGA 10M'
-            : 'SIAGA 3M'
-          : status === 'error'
-            ? 'MIC !'
-            : 'Leo';
+    status === 'speaking'
+      ? 'BICARA'
+      : alwaysListen && isMicActive
+        ? 'BEBAS WAKE'
+        : status === 'listening'
+          ? 'MENDENGAR...'
+          : status === 'standby'
+            ? distancePreset === 'classroom_far'
+              ? 'SIAGA 10M'
+              : 'SIAGA 3M'
+            : status === 'error'
+              ? 'MIC !'
+              : 'Leo';
 
   const remainingSec = Math.ceil(activeWindow.remainingMs / 1000);
 
@@ -305,38 +312,101 @@ export const LeoPill: React.FC<LeoPillProps> = ({
             </div>
           </div>
 
+          {/* Bebas Wake / Stage Direct-Command Toggle */}
+          <button
+            type="button"
+            onClick={onToggleAlwaysListen}
+            className={`mb-2.5 flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left transition ${
+              alwaysListen
+                ? 'border-[#C4F135]/55 bg-[#C4F135]/14 text-[#F4F7F4]'
+                : 'border-white/10 bg-black/30 text-zinc-300 hover:border-white/20'
+            }`}
+          >
+            <div className="min-w-0 pr-2">
+              <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    alwaysListen ? 'bg-[#C4F135]' : 'bg-zinc-500'
+                  }`}
+                />
+                <span>Bebas Wake (Tanpa panggil “Leo”)</span>
+              </div>
+              <p className="truncate text-[9px] text-zinc-400">
+                {alwaysListen
+                  ? 'Aktif — bilang “next”, “balik”, “ringkasan” langsung'
+                  : 'Cocok jarak 5–10m: perintah langsung tanpa “Leo”'}
+              </p>
+            </div>
+            <span
+              className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide ${
+                alwaysListen
+                  ? 'bg-[#C4F135] text-[#0A0F0B]'
+                  : 'bg-white/8 text-zinc-400'
+              }`}
+            >
+              {alwaysListen ? 'ON' : 'OFF'}
+            </span>
+          </button>
+
           {/* Live Far-Field Mic Signal Meter & Device Picker */}
           <div className="mb-2.5 rounded-lg border border-white/10 bg-black/35 p-2">
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-[10px] font-semibold text-zinc-200">
-                <Mic className="h-3 w-3 text-[#C4F135]" />
+                <Mic className={`h-3 w-3 ${isMicActive ? 'text-[#C4F135]' : 'text-zinc-400'}`} />
                 <span>Sinyal Mic</span>
                 <span className="font-mono text-[9.5px] text-zinc-400">
-                  {micSignal.active ? `${micSignal.level}%` : 'Off'}
+                  {micSignal.active ? `${micSignal.level}%` : isMicActive ? 'STT' : 'Off'}
                 </span>
               </div>
-              <span
-                className={`rounded border px-1.5 py-0.5 text-[9px] font-bold tracking-wide ${
-                  micSignal.active
-                    ? signalBadgeColor
-                    : 'border-white/10 bg-white/5 text-zinc-400'
-                }`}
-              >
-                {micSignal.active ? micSignal.rangeLabel : 'Mic Mati'}
-              </span>
+              <div className="flex items-center gap-1">
+                <span
+                  className={`rounded border px-1.5 py-0.5 text-[9px] font-bold tracking-wide ${
+                    micSignal.active
+                      ? signalBadgeColor
+                      : isMicActive
+                        ? 'border-[#C4F135]/40 bg-[#C4F135]/15 text-[#C4F135]'
+                        : 'border-white/10 bg-white/5 text-zinc-400'
+                  }`}
+                >
+                  {micSignal.active
+                    ? micSignal.rangeLabel
+                    : isMicActive
+                      ? 'Aktif (STT)'
+                      : 'Mic Mati'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onToggleMic}
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold transition ${
+                    isMicActive
+                      ? 'bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+                      : 'bg-[#C4F135] text-[#0A0F0B] hover:brightness-110'
+                  }`}
+                >
+                  {isMicActive ? 'Matikan' : 'Nyalakan'}
+                </button>
+              </div>
             </div>
 
             {/* Signal Bar + Noise Floor Marker */}
             <div className="relative mb-2 h-2 w-full overflow-hidden rounded-full bg-white/10">
               <div
                 className={`h-full rounded-full transition-[width] duration-75 ${
-                  micSignal.rangeStatus === 'clear'
-                    ? 'bg-[#C4F135]'
-                    : micSignal.rangeStatus === 'weak'
-                      ? 'bg-amber-400'
-                      : 'bg-zinc-500'
+                  micSignal.active
+                    ? micSignal.rangeStatus === 'clear'
+                      ? 'bg-[#C4F135]'
+                      : micSignal.rangeStatus === 'weak'
+                        ? 'bg-amber-400'
+                        : 'bg-zinc-500'
+                    : isMicActive
+                      ? 'bg-[#C4F135]/60 animate-pulse'
+                      : 'bg-zinc-600'
                 }`}
-                style={{ width: `${micSignal.active ? Math.max(4, micSignal.level) : 0}%` }}
+                style={{
+                  width: `${
+                    micSignal.active ? Math.max(4, micSignal.level) : isMicActive ? 45 : 0
+                  }%`,
+                }}
               />
               {micSignal.active && (
                 <div
@@ -376,14 +446,22 @@ export const LeoPill: React.FC<LeoPillProps> = ({
             </div>
           </div>
 
-          {/* Last Live Transcript */}
-          {lastTranscript && (
+          {/* Last Live Transcript (also shows raw STT heard in standby so far-field pickup is verifiable) */}
+          {(lastTranscript || isMicActive) && (
             <div className="mb-2 flex items-center justify-between gap-2 rounded-md bg-white/6 px-2 py-1 text-[10px] text-zinc-300">
-              <span className="truncate">“{lastTranscript}”</span>
-              {activeWindow.active && (
+              <span className="truncate">
+                {lastTranscript ? `“${lastTranscript}”` : 'Siap menangkap suara...'}
+              </span>
+              {alwaysListen && isMicActive ? (
                 <span className="shrink-0 font-mono text-[9px] font-bold text-[#C4F135]">
-                  {remainingSec}s
+                  BEBAS
                 </span>
+              ) : (
+                activeWindow.active && (
+                  <span className="shrink-0 font-mono text-[9px] font-bold text-[#C4F135]">
+                    {remainingSec}s
+                  </span>
+                )
               )}
             </div>
           )}
@@ -472,7 +550,7 @@ export const LeoPill: React.FC<LeoPillProps> = ({
           {/* Real-Time 4-Bar Far-Field Waveform Visualizer when Mic is Active */}
           {isMicActive && (
             <span className="flex h-3.5 items-center gap-[2px]" aria-hidden="true">
-              {status === 'speaking' ? (
+              {status === 'speaking' || !micSignal.active ? (
                 <>
                   <span className="leo-eq-bar h-2.5 w-[2px] rounded-full bg-[#C4F135]" />
                   <span
@@ -531,7 +609,7 @@ export const LeoPill: React.FC<LeoPillProps> = ({
         </button>
 
         {/* Thin #C4F135 Active Window Countdown Bar */}
-        {status === 'listening' && activeWindow.active && (
+        {!alwaysListen && status === 'listening' && activeWindow.active && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute right-2 bottom-0 left-2 h-[2px] overflow-hidden rounded-full bg-white/10"

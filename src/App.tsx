@@ -14,11 +14,16 @@ import {
   playLeoWakeChime,
   playPageFlipSfx,
 } from './features/leo/leoAudioFx';
-import { getSpreadSummaryScript, resolveTopicAnswer } from './features/leo/leoKnowledgeHelper';
+import {
+  getGroupIntroductionScript,
+  getSpreadSummaryScript,
+  resolveTopicAnswer,
+} from './features/leo/leoKnowledgeHelper';
 import {
   createLeoPresentationController,
   LEO_GREETING_SCRIPT,
   LEO_WAKE_ACK_SCRIPT,
+  loadLeoAlwaysListen,
   loadLeoDistancePreset,
   loadLeoResponseMode,
   saveLeoResponseMode,
@@ -51,6 +56,7 @@ export const App: React.FC = () => {
     loadLeoDistancePreset()
   );
   const [responseMode, setResponseMode] = useState<LeoResponseMode>(() => loadLeoResponseMode());
+  const [alwaysListen, setAlwaysListen] = useState<boolean>(() => loadLeoAlwaysListen());
   const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>(() =>
     loadSelectedMicDeviceId()
   );
@@ -68,6 +74,8 @@ export const App: React.FC = () => {
   const responseModeRef = useRef(responseMode);
   const sfxEnabledRef = useRef(sfxEnabled);
   const spreadIndexRef = useRef(spreadIndex);
+  const lewinFlapOpenRef = useRef(lewinFlapOpen);
+  const bab2FlapOpenRef = useRef(bab2FlapOpen);
 
   useEffect(() => {
     voiceMutedRef.current = voiceMuted;
@@ -84,6 +92,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     spreadIndexRef.current = spreadIndex;
   }, [spreadIndex]);
+
+  useEffect(() => {
+    lewinFlapOpenRef.current = lewinFlapOpen;
+  }, [lewinFlapOpen]);
+
+  useEffect(() => {
+    bab2FlapOpenRef.current = bab2FlapOpen;
+  }, [bab2FlapOpen]);
 
   const clearChainTimers = useCallback(() => {
     chainTimersRef.current.forEach((id) => window.clearTimeout(id));
@@ -110,8 +126,14 @@ export const App: React.FC = () => {
         playPageFlipSfx(clamped > current ? 'forward' : 'backward');
       }
       // Automatically tuck open flaps when leaving their spread
-      if (current === 3 && clamped !== 3) setLewinFlapOpen(false);
-      if (current === 4 && clamped !== 4) setBab2FlapOpen(false);
+      if (current === 3 && clamped !== 3) {
+        lewinFlapOpenRef.current = false;
+        setLewinFlapOpen(false);
+      }
+      if (current === 4 && clamped !== 4) {
+        bab2FlapOpenRef.current = false;
+        setBab2FlapOpen(false);
+      }
       if (clamped === 0 || clamped === 8) setFocusedSide(null);
       spreadIndexRef.current = clamped;
       setSpreadIndex(clamped);
@@ -285,22 +307,28 @@ export const App: React.FC = () => {
 
         case 'toggle_flap': {
           const idx = spreadIndexRef.current;
+          const isClosing = intent.flapAction === 'close';
+          const isOpening = intent.flapAction === 'open';
           if (idx === 3) {
-            setLewinFlapOpen((prev) =>
-              intent.flapAction === 'open' ? true : intent.flapAction === 'close' ? false : !prev
-            );
-            showToast('Leo kartu lipat Kurt Lewin ✓');
+            const next = isOpening ? true : isClosing ? false : !lewinFlapOpenRef.current;
+            lewinFlapOpenRef.current = next;
+            setLewinFlapOpen(next);
+            if (sfxEnabledRef.current) playPageFlipSfx(next ? 'forward' : 'backward');
+            showToast(next ? 'Leo buka ringkasan Kurt Lewin ✓' : 'Leo tutup ringkasan Kurt Lewin ✓');
             playLeoConfirmTick();
           } else if (idx === 4) {
-            setBab2FlapOpen((prev) =>
-              intent.flapAction === 'open' ? true : intent.flapAction === 'close' ? false : !prev
-            );
-            showToast('Leo kartu sinyal perlawanan ✓');
+            const next = isOpening ? true : isClosing ? false : !bab2FlapOpenRef.current;
+            bab2FlapOpenRef.current = next;
+            setBab2FlapOpen(next);
+            if (sfxEnabledRef.current) playPageFlipSfx(next ? 'forward' : 'backward');
+            showToast(next ? 'Leo buka ringkasan sinyal ✓' : 'Leo tutup ringkasan sinyal ✓');
             playLeoConfirmTick();
           } else {
+            const next = !isClosing;
             goToSpread(3);
-            setLewinFlapOpen(true);
-            showToast('Leo buka flap Kurt Lewin ✓');
+            lewinFlapOpenRef.current = next;
+            setLewinFlapOpen(next);
+            showToast(next ? 'Leo buka ringkasan Kurt Lewin ✓' : 'Leo tutup ringkasan ✓');
             playLeoConfirmTick();
           }
           break;
@@ -331,8 +359,20 @@ export const App: React.FC = () => {
           goToSpread(8);
           setFocusedSide(null);
           showToast('Leo tutup paspor ✓');
-          respondWithLeo('Terima kasih semuanya, sesi tanya jawab dimulai.', false);
+          respondWithLeo(
+            'Terima kasih banyak Pak Ziyadi dan teman-teman semuanya, sesi tanya jawab dimulai.',
+            false
+          );
           break;
+
+        case 'introduce_group': {
+          goToSpread(1);
+          showToast('Leo memperkenalkan Kelompok 9 ✓');
+          const introScript = getGroupIntroductionScript();
+          playLeoConfirmTick();
+          void leoControllerRef.current?.speakWithEchoGuard(introScript, true);
+          break;
+        }
 
         case 'greet_audience':
           handleGreetAudience();
@@ -378,6 +418,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     const controller = createLeoPresentationController({
       onStatusChange: setLeoStatus,
+      onRawHeard: (text) => {
+        if (text) setLastTranscript(text);
+      },
       onTranscript: (text, isFinal) => {
         setLastTranscript(text);
         if (text && !isFinal) {
@@ -439,7 +482,7 @@ export const App: React.FC = () => {
       if (leoController) {
         return leoController.subscribeActiveWindow(listener);
       }
-      listener({ active: false, remainingMs: 0, totalMs: 25000, progress: 0 });
+      listener({ active: false, remainingMs: 0, totalMs: 45000, progress: 0 });
       return () => {};
     },
     [leoController]
@@ -450,14 +493,16 @@ export const App: React.FC = () => {
     if (nowOn) {
       playLeoWakeChime();
       showToast(
-        distancePreset === 'classroom_far'
-          ? 'Leo Kelas 5–10m aktif (langsung beri perintah)'
-          : 'Leo aktif mendengarkan (langsung beri perintah)'
+        alwaysListen
+          ? 'Leo Bebas Wake aktif (langsung ucapkan perintah)'
+          : distancePreset === 'classroom_far'
+            ? 'Leo Kelas 5–10m aktif (langsung beri perintah)'
+            : 'Leo aktif mendengarkan (langsung beri perintah)'
       );
     } else {
       showToast('Mikrofon Leo dimatikan');
     }
-  }, [distancePreset, showToast]);
+  }, [alwaysListen, distancePreset, showToast]);
 
   const handleChangeDistancePreset = useCallback(
     (preset: LeoDistancePreset) => {
@@ -465,12 +510,25 @@ export const App: React.FC = () => {
       leoControllerRef.current?.setDistancePreset(preset);
       showToast(
         preset === 'classroom_far'
-          ? 'Mode Kelas Jauh 5–10m aktif (window 25 dtk)'
-          : 'Mode Meja 1–3m aktif (window 12 dtk)'
+          ? 'Mode Kelas Jauh 5–10m aktif (window 45 dtk)'
+          : 'Mode Meja 1–3m aktif (window 15 dtk)'
       );
     },
     [showToast]
   );
+
+  const handleToggleAlwaysListen = useCallback(() => {
+    setAlwaysListen((prev) => {
+      const next = !prev;
+      leoControllerRef.current?.setAlwaysListen(next);
+      showToast(
+        next
+          ? 'Bebas Wake aktif: perintah langsung tanpa "Leo"'
+          : 'Mode Wake Word aktif: panggil "Leo" dulu'
+      );
+      return next;
+    });
+  }, [showToast]);
 
   const handleChangeResponseMode = useCallback(
     (mode: LeoResponseMode) => {
@@ -609,6 +667,7 @@ export const App: React.FC = () => {
         voiceMuted={voiceMuted}
         distancePreset={distancePreset}
         responseMode={responseMode}
+        alwaysListen={alwaysListen}
         selectedMicDeviceId={selectedMicDeviceId}
         lastTranscript={lastTranscript}
         toastLabel={toastLabel}
@@ -626,6 +685,7 @@ export const App: React.FC = () => {
         }}
         onChangeDistancePreset={handleChangeDistancePreset}
         onChangeResponseMode={handleChangeResponseMode}
+        onToggleAlwaysListen={handleToggleAlwaysListen}
         onSelectMicDevice={handleSelectMicDevice}
         onSubmitCommand={(cmd) => leoControllerRef.current?.submitTextCommand(cmd)}
         onGreetAudience={handleGreetAudience}
